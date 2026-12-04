@@ -13,7 +13,7 @@ A normal program cannot forge packets, but it can make the kernel send the same 
 https://man7.org/linux/man-pages/man2/sendfile.2.html
 
 
-https://github.com/torvalds/linux/blob/master/Documentation/filesystems/fuse/fuse-io-uring.rst#zero-copy
+https://docs.kernel.org/networking/msg_zerocopy.html
 
 1. The decoy is written to a temporary file, and the file is memory-mapped.
 
