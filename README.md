@@ -3,34 +3,37 @@
 
  #### No root access needed, but how?
 
-a normal program (in user space) cannot forge packets, but it can make the kernel send the same stream position twice with different bytes.
+a normal program (in user space) cannot forge packets,<br> but it can make the kernel send the same stream position twice with different bytes.
 
 1 - the decoy is written to a temporary file, and the file is memory mapped.
 
 2 - the file is sent with sendfile(), which is zero-copy:<br>
    the kernel keeps a reference to the file's pages instead of copying the bytes.
    
-3-  that first packet is sent with a low TTL (or an invalid IP option), so it
+3 - that first packet is sent with a low TTL (or an invalid IP option), <br>so it
    passes the filter rule but dies before the server.
    
-4-  the mapping is overwritten with the real bytes
+4 - the mapping is overwritten with the real bytes
   
-5-  the server never acknowledged the packet, so the kernel retransmits it,
+5 - the server never acknowledged the packet, so the kernel retransmits it,<br>
    now reading the real bytes from the same pages.
 
 ### Why the retransmission carries the new bytes
 
 The packet waiting in the kernel's retransmission queue does not hold its own
-copy of the payload. Its sk_buff (the kernel's packet descriptor) only holds
+copy of the payload. <br>Its sk_buff (the kernel's packet descriptor) only holds
 references to the file's pages. 
 on a retransmission the kernel clones the
-descriptor, and the clone shares the same pages:
+descriptor, <br>and the clone shares the same pages:
 
 https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/net/ipv4/tcp_output.c#L1312
 
 So the bytes are read from the page when the packet goes out, and by then the page holds the real data.
 
-The sendfile manual warns about exactly this: 
-the file must "remain unmodified until the reader on the other end has consumed the transferred data". this tool modifies it on purpose lol. https://man7.org/linux/man-pages/man2/sendfile.2.html
+The sendfile manual warns us about it : <br>
+the file must "remain unmodified until the reader on the other end has consumed the transferred data"<br> https://man7.org/linux/man-pages/man2/sendfile.2.html<br> 
 
-Background on zero-copy: https://docs.kernel.org/networking/msg_zerocopy.html
+
+and this tool modifies the mapped file  it on purpose lol 
+
+Background on zero-copy: <br>https://docs.kernel.org/networking/msg_zerocopy.html
