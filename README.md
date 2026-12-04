@@ -1,4 +1,4 @@
-#### SNI Mirage (random tests!!)
+### random testings (more like a proof of concept)
 
 
  #### No root access needed, but how?
