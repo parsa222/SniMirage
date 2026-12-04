@@ -34,6 +34,6 @@ The sendfile manual warns us about it : <br>
 the file must "remain unmodified until the reader on the other end has consumed the transferred data"<br> https://man7.org/linux/man-pages/man2/sendfile.2.html<br> 
 
 
-and this tool modifies the mapped file  it on purpose lol 
 
+(but we can modify the mapped file on puporse in order to have more control over the packet without root access lol )
 Background on zero-copy: <br>https://docs.kernel.org/networking/msg_zerocopy.html
