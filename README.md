@@ -1,29 +1,36 @@
-# SNI Mirage
+#### SNI Mirage (random tests!!)
 
 
-random tests!!
+ #### No root access needed, but how?
 
+a normal program (in user space) cannot forge packets, but it can make the kernel send the same stream position twice with different bytes.
 
-No root access needed, but how ?
+1 - the decoy is written to a temporary file, and the file is memory mapped.
 
+2 - the file is sent with sendfile(), which is zero-copy:<br>
+   the kernel keeps a reference to the file's pages instead of copying the bytes.
+   
+3-  that first packet is sent with a low TTL (or an invalid IP option), so it
+   passes the filter rule but dies before the server.
+   
+4-  the mapping is overwritten with the real bytes
+  
+5-  the server never acknowledged the packet, so the kernel retransmits it,
+   now reading the real bytes from the same pages.
 
+### Why the retransmission carries the new bytes
 
-A normal program cannot forge packets, but it can make the kernel send the same stream position twice with different bytes
+The packet waiting in the kernel's retransmission queue does not hold its own
+copy of the payload. Its sk_buff (the kernel's packet descriptor) only holds
+references to the file's pages. 
+on a retransmission the kernel clones the
+descriptor, and the clone shares the same pages:
 
-https://man7.org/linux/man-pages/man2/sendfile.2.html
+https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/net/ipv4/tcp_output.c#L1312
 
+So the bytes are read from the page when the packet goes out, and by then the page holds the real data.
 
-https://docs.kernel.org/networking/msg_zerocopy.html
+The sendfile manual warns about exactly this: 
+the file must "remain unmodified until the reader on the other end has consumed the transferred data". this tool modifies it on purpose lol. https://man7.org/linux/man-pages/man2/sendfile.2.html
 
-1. The decoy is written to a temporary file, and the file is memory-mapped.
-
-2. The file is sent with sendfile(), which is zero-copy:<br>
-  the kernel keeps a reference to the file pages instead of copying the bytes.
-
-5. That first packet is sent with a low TTL (or an invalid IP option),<br>
-   so it passes the filter but dies before the server.
-
-6. The mapping is overwritten with the real bytes.
-
-7. The server never acknowledged the packet,<br>
-   so the kernel retransmits it, now reading the real bytes from the same pages.
+Background on zero-copy: https://docs.kernel.org/networking/msg_zerocopy.html
