@@ -18,11 +18,11 @@ a normal program (in user space) cannot forge packets,<br> but it can make the k
 5 - the server never acknowledged the packet, so the kernel retransmits it,<br>
    now reading the real bytes from the same pages.
 
-### Why the retransmission carries the new bytes
+## Why the retransmission carries the new bytes
 
 The packet waiting in the kernel's retransmission queue does not hold its own
 copy of the payload. <br>Its sk_buff (the kernel's packet descriptor) only holds
-references to the file's pages. 
+references to the file's pages.<br>
 on a retransmission the kernel clones the
 descriptor, <br>and the clone shares the same pages:
 
