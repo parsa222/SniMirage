@@ -13,10 +13,13 @@ a normal program (in user space) cannot forge packets,<br> but it can make the k
 3 - that first packet is sent with a low TTL (or an invalid IP option), <br>so it
    passes the filter rule but dies before the server.
    
-4 - the mapping is overwritten with the real bytes
+4 - the mapping is overwritten with the real bytes (winning the race condition)
   
 5 - the server never acknowledged the packet, so the kernel retransmits it,<br>
    now reading the real bytes from the same pages.
+   
+
+   
 
 ## Why the retransmission carries the new bytes
 
