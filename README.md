@@ -58,7 +58,8 @@ But here we're intentionally modifying it to get control  over retransmitted pac
 
 
 
-### Further Reading
+
+## Further Reading
 
 Linux TCP retransmission source code: https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/net/ipv4/tcp_output.c#L1312
 
@@ -67,4 +68,25 @@ Linux TCP retransmission source code: https://github.com/torvalds/linux/blob/adc
 kernel internals (splice and sendfile): https://kernel-internals.org/io/splice-sendfile/
 
 MSG_ZEROCOPY DOCS: https://docs.kernel.org/networking/msg_zerocopy.html
+
+
+### Disclaimer
+
+for research and learning purposes. You are solely responsible for how you use it
+
+## Related Projects / acknowledgements
+
+
+
+https://github.com/bol-van/zapret2
+
+https://github.com/patterniha/SNI-Spoofing
+
+https://github.com/nfqws/nfqws2-keenetic
+
+https://github.com/xtls/xray-core
+
+https://github.com/GFW-knocker/gfw_resist_tls_proxy
+
+https://github.com/ValdikSS/GoodbyeDPI
 

@@ -1,4 +1,4 @@
-// g++ -O2 poc.cpp -o poc -lssl -lcrypto -Wall     (needs Linux 4.19 or newer, kernel and headers)
+// g++ -O2 poc.cpp -o poc -lssl -lcrypto -Wall 
 
 
 //  ./poc SERVER_IP BLACKLISTED_NAME WHITELISTED_NAME DECOY_TTL ver1|ver2|ver3|ver4
@@ -84,7 +84,10 @@ static void fail(const char *what) {
 
 static SSL *buildClientHello(SSL_CTX *context, const char *name, std::string &clientHello, bool smallKeyShare, bool padded) {
     SSL *tls = SSL_new(context);
-    SSL_set_tlsext_host_name(tls, name);
+    if (SSL_set_tlsext_host_name(tls, name) != 1) {
+        std::cerr << "OpenSSL refused the server name \"" << name << "\": empty or longer than 255 bytes\n";
+        exit(2);
+    }
     SSL_set1_host(tls, name);
     if (smallKeyShare) SSL_set1_groups_list(tls, "X25519");
     if (padded) SSL_set_options(tls, SSL_OP_TLSEXT_PADDING);
@@ -124,6 +127,8 @@ static int connectToServer(const char *serverIp) {
         std::cerr << "not an IPv4 address: " << serverIp << "\n";
         exit(2);
     }
+    timeval timeout{kWaitMilliseconds / 1000, 0};
+    if (setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) != 0) fail("setsockopt SO_SNDTIMEO");
     if (connect(connection, (sockaddr *)&server, sizeof server) != 0) fail("connect");
     int sendImmediately = 1;
     if (setsockopt(connection, IPPROTO_TCP, TCP_NODELAY, &sendImmediately, sizeof sendImmediately) != 0) fail("setsockopt TCP_NODELAY");
@@ -321,11 +326,13 @@ int main(int argc, char **argv) {
     const char *serverIp = argv[1];
     const char *blockedName = argv[2];
     const char *whitelistedName = argv[3];
-    int decoyTtl = atoi(argv[4]);
-    if (decoyTtl < 1 || decoyTtl > 255) {
+    char *ttlEnd = nullptr;
+    long ttlNumber = std::strtol(argv[4], &ttlEnd, 10);
+    if (*argv[4] == '\0' || *ttlEnd != '\0' || ttlNumber < 1 || ttlNumber > 255) {
         std::cerr << "DECOY_TTL must be a number from 1 to 255\n";
         return 2;
     }
+    int decoyTtl = int(ttlNumber);
 
     std::cout << std::fixed << std::setprecision(6);
     signal(SIGPIPE, SIG_IGN);
@@ -341,11 +348,14 @@ int main(int argc, char **argv) {
     size_t prefixLength = 0;
     std::string decoyName = whitelistedName;
     std::string content = "ClientHello, SNI ";
-    size_t nameAt = realHello.find(blockedName);
+    // search for the whole server_name entry (type 0, 2-byte length, name): a short name alone also matches random bytes
+    std::string nameEntry = std::string(2, '\0') + char(std::strlen(blockedName)) + blockedName;
+    size_t nameAt = realHello.find(nameEntry);
     if (nameAt == std::string::npos) {
         std::cerr << "OpenSSL did not put " << blockedName << " into the ClientHello: not a usable server name\n";
         return 2;
     }
+    nameAt += 3;
     std::cout << label("BUILD") << "real ClientHello: SNI " << paint(kRealColor, blockedName) << " at stream bytes " << nameAt + 1 << "-" << nameAt + std::strlen(blockedName) << ", " << realHello.size() << " bytes, session id " << sessionId(realHello) << "\n";
     if (version == "ver4") {
         decoyName = paddedName(whitelistedName, std::strlen(blockedName));
@@ -368,13 +378,17 @@ int main(int argc, char **argv) {
         std::cout << paint(kBadColor, "FAILED") << "\n";
         return 1;
     }
+    if (decoyEnd > realHello.size() || (version == "ver2" && length >= realHello.size())) {
+        std::cerr << "the decoy is " << length << " bytes, the real ClientHello " << realHello.size() << ": the decoy must not be longer (ver2: must be shorter), use a shorter whitelisted name\n";
+        return 2;
+    }
     if (version == "ver2") {
         realHello = splitIntoTwoRecords(realHello, length);
         std::cout << label("FRAME") << "real ClientHello re-framed as two TLS records: record 1 = stream bytes 1-" << length << ", record 2 = stream bytes " << length + 1 << "-" << realHello.size() << "\n";
     }
     size_t restLength = realHello.size() - decoyEnd;
     std::string swapped = "stream bytes " + std::to_string(prefixLength + 1) + "-" + std::to_string(decoyEnd) + " of " + std::to_string(realHello.size());
-    if (version == "ver1") swapped += ", the whole ClientHello";
+    if (version == "ver1") swapped += restLength == 0 ? ", the whole ClientHello" : ", the first part of the ClientHello";
     if (version == "ver2") swapped += ", TLS record 1 of 2";
     if (version == "ver3") swapped += ", the first part of the ClientHello";
     if (version == "ver4") swapped += ", the name only";
@@ -471,11 +485,15 @@ int main(int argc, char **argv) {
     std::cout << "\n";
     std::cout << label("TLS") << "SSL_set_fd(fd " << connection << "); SSL_connect continues the handshake of the real ClientHello" << std::endl;
 
+    timeval timeout{kWaitMilliseconds / 1000, 0};
+    if (setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) != 0) fail("setsockopt SO_RCVTIMEO");
     SSL_set_fd(resources.tls, connection);
     ERR_clear_error();
     errno = 0;
-    if (SSL_connect(resources.tls) != 1) {
-        std::cout << label("TLS") << "SSL_connect failed: " << ERR_error_string(ERR_get_error(), nullptr) << ", socket: " << std::strerror(errno) << "\n";
+    int connected = SSL_connect(resources.tls);
+    int connectErrno = errno;
+    if (connected != 1) {
+        std::cout << label("TLS") << "SSL_connect failed: " << ERR_error_string(ERR_get_error(), nullptr) << ", socket: " << std::strerror(connectErrno) << "\n";
         std::cout << paint(kBadColor, "FAILED") << "\n";
         return 1;
     }
@@ -484,19 +502,19 @@ int main(int argc, char **argv) {
 
     std::cout << "\n";
     std::string request = std::string("GET / HTTP/1.1\r\nHost: ") + blockedName + "\r\nConnection: close\r\n\r\n";
-    if (SSL_write(resources.tls, request.data(), request.size()) <= 0) {
+    if (SSL_write(resources.tls, request.data(), int(request.size())) <= 0) {
         std::cout << label("HTTP") << "SSL_write failed\n";
         std::cout << paint(kBadColor, "FAILED") << "\n";
         return 1;
     }
     std::cout << label("HTTP") << "SSL_write(" << request.size() << " bytes): GET / HTTP/1.1, Host: " << blockedName << std::endl;
 
-    timeval timeout{kWaitMilliseconds / 1000, 0};
-    setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
     char response[2048];
+    errno = 0;
     int received = SSL_read(resources.tls, response, sizeof response);
+    int readErrno = errno;
     if (received <= 0) {
-        std::cout << label("HTTP") << "SSL_read = " << received << ": connection closed, or nothing within " << kWaitMilliseconds << " ms\n";
+        std::cout << label("HTTP") << "SSL_read = " << received << ": connection closed, or nothing within " << kWaitMilliseconds << " ms, socket: " << std::strerror(readErrno) << "\n";
         std::cout << paint(kBadColor, "FAILED") << "\n";
         return 1;
     }

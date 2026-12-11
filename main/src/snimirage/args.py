@@ -1,0 +1,415 @@
+import codecs, ipaddress, os, re, socket, ssl, sys, types
+from .log import die
+from .drop import DROPS, TtlDrop
+from .methods import GROUPS, METHODS, OWN_NOISE, selected_by
+from .methods.shapes import DECOY_BYTES
+
+HTTPS_PORT = 443
+HTTP_PORT = 80
+HIGHEST_PORT = 65535
+HIGHEST_TTL = 255
+MOST_DECOY_BYTES = 65535
+LONGEST_NAME = 253
+LONGEST_LABEL = 63
+OPTION_WIDTH = 19
+HEX_PREFIX = "0x"
+MOST_DIGITS = 9
+SHOWN_VALUE = 40
+HIGHEST_BYTE = 255
+CUT_POSITION = rf"(name|mid|end|sld|midsld|ext|[0-9]{{1,{MOST_DIGITS}}})([+-][0-9]{{1,{MOST_DIGITS}}})?|labels"
+
+def argument(name, shown, kind, default, modes, text, low=None, high=None):
+    return types.SimpleNamespace(name=name, shown=shown, kind=kind, default=default, modes=modes, text=text, low=low, high=high)
+
+ARGUMENTS = (
+    ("the basics", (
+        argument("ip", "IP", "str", None, "pth", "IPv4 address of the server or CDN edge, not a hostname"),
+        argument("sni", "DOMAIN", "str", "hcaptcha.com", "pth", "whitelisted domain the decoys carry ({default})"),
+        argument("method", "METHOD", "str", "spoof-get", "p", "method for proxy and check; a udp-* method makes the proxy a UDP relay ({default})"),
+        argument("noise", "BYTES", "special", "", "pt", "own decoy bytes for noise-custom and udp-custom, as text or hex: 'SIP/2.0\\r\\n' or 0x5349502f"),
+    )),
+    ("the connection", (
+        argument("port", "N", "int", HTTPS_PORT, "pth", "server port ({default})", 1, HIGHEST_PORT),
+        argument("lport", "N", "int", 18443, "pt", "local port on 127.0.0.1 ({default})", 1, HIGHEST_PORT),
+        argument("iface", "NAME", "str", "", "pth", "network interface to send through (the default route)"),
+    )),
+    ("decoys (spoof-*, noise-*, udp-*)", (
+        argument("drop", "HOW", "special", "ttl", "pt", "what stops the decoy before the server ({default})\n"
+                 "  ttl   a low IP TTL, measured at start\n"
+                 "  md5   a TCP MD5 option; needs kernel support, not for udp-*\n"
+                 "  noop  an IP option"),
+        argument("ttl", "N", "special", "", "pt", f"decoy TTL, 1 to {HIGHEST_TTL} (measured)"),
+        argument("bytes", "N", "int", 0, "pt", f"ClientHello bytes the decoy covers, up to {{high}} ({DECOY_BYTES}, or the noise length);\n"
+                 f"for spoof-get, spoof-post, spoof-tls and noise-*", 0, MOST_DECOY_BYTES),
+        argument("pause", "N", "int", 30, "pt", "ms between the decoy and the real bytes, {low} to {high} ({default})", 0, 1000),
+        argument("repeat", "N", "int", 1, "p", "udp-*: how many times the decoy datagram is sent, {low} to {high} ({default})", 1, 20),
+    )),
+    ("hide-* tuning", (
+        argument("cut", "LIST", "str", "", "pt", "cut positions for hide-split, hide-record, hide-record-split, hide-urgent, hide-disorder (mid):\n"
+                 "a byte number, name, mid, end, sld, midsld or ext, each with optional +N or -N,\n"
+                 "or labels: one random cut in every label. Several with commas: name+1,midsld,end-1"),
+        argument("lead", "N", "int", 3, "pt", "urgent bytes hide-urgent-lead sends first, {low} to {high} ({default})", 1, 20),
+        argument("mss", "N", "int", 150, "pt", "segment size for hide-mss, {low} to {high} ({default})", 88, 1460),
+    )),
+    ("output", (
+        argument("quiet", "yes", "flag", False, "pt", "prints results only (off)"),
+        argument("log", "FILE", "str", "", "pt", "appends a debug log to FILE as JSON lines (off)"),
+    )),
+    ("test, auto and check only", (
+        argument("only", "LIST", "str", "", "t", "only these methods or groups, for example hide,spoof-get; not with check (all)"),
+        argument("tries", "N", "int", 1, "t", "runs per method, {low} to {high}; not with check ({default})", 1, 100),
+        argument("path", "PATH", "str", "/", "t", "path of the test request; a large file shows a later cut ({default})"),
+        argument("upload", "N", "int", 0, "t", "POSTs N KB of random data instead of a GET, {low} to {high}; not for host-* ({default})", 0, 10240),
+        argument("useragent", "'TEXT'", "str", "curl/8.5", "t", "User-Agent of that request ({default})"),
+        argument("ciphers", "LIST", "str", "", "t", "OpenSSL cipher list of the test ClientHello (OpenSSL default)"),
+        argument("httpport", "N", "int", HTTP_PORT, "t", "plain HTTP port for host-* in test and auto ({default})", 1, HIGHEST_PORT),
+        argument("insecure", "yes", "flag", False, "t", "skips the certificate check (off)"),
+    )),
+)
+
+ALL_ARGUMENTS = [arg for title, args in ARGUMENTS for arg in args]
+
+DEFAULT = {arg.name: arg.default for arg in ALL_ARGUMENTS}
+
+COMMANDS = ("proxy", "test", "auto", "check", "hops", "list", "help")
+
+COMMAND_MODE = {"proxy": "p", "test": "t", "auto": "t", "check": "t", "hops": "h"}
+
+NAMED = ("test", "auto", "check")
+
+NOT_WITH_CHECK = ("only", "tries", "lport")
+
+OLD_NAMES = {"case": "name-case", "dot": "name-dot", "abs-host": "host-abs", "white-host": "host-white", "udp-hex": "udp-custom", "changes-sni": "name", "plain-http": "host"}
+
+OWN_BYTES = "your own bytes as --noise 'text' or --noise 0x5349502f322e300d0a"
+
+SEE_HELP = "every option and its default: ./snimirage help"
+
+SEE_LIST = "see the list: ./snimirage list"
+
+MAN_INDENT = 7
+GROUP_INDENT = 3
+BOLD = "1"
+
+SHORT = f"""snimirage - gets a TLS connection past name (SNI) censorship, without root
+
+usage: ./snimirage test DOMAIN --ip IP                       tries the methods, shows which ones pass
+       ./snimirage auto DOMAIN --ip IP                       tests, then starts the proxy with the first one that passes
+       ./snimirage proxy --ip IP --method METHOD             starts the proxy with one method
+       ./snimirage check DOMAIN --ip IP --method METHOD
+       ./snimirage hops [DOMAIN] --ip IP
+       ./snimirage list                                      the methods
+       ./snimirage help                                      the full manual
+
+DOMAIN is the domain the firewall blocks, IP an IPv4 address of its server or CDN.
+If ./snimirage does not start: chmod +x snimirage, or run it as python3 snimirage"""
+
+MAN_HEAD = f"""NAME
+       snimirage - gets a TLS connection past name (SNI) censorship, without root
+
+SYNOPSIS
+       snimirage test DOMAIN --ip IP [OPTIONS]
+       snimirage auto DOMAIN --ip IP [OPTIONS]
+       snimirage proxy --ip IP [--method METHOD] [OPTIONS]
+       snimirage check DOMAIN --ip IP [--method METHOD] [OPTIONS]
+       snimirage hops [DOMAIN] --ip IP
+       snimirage list | help
+
+DESCRIPTION
+       A local proxy for Linux (Python 3, IPv4). It changes how the first bytes of a connection leave this
+       machine, so a middlebox on the path reads something different from what the server receives.
+
+       DOMAIN is the real domain, the one not on the whitelist. IP is an IPv4 address of its server or CDN.
+
+COMMANDS
+       test DOMAIN      tries the methods against the real server and shows which ones pass
+       auto DOMAIN      tests, stops at the first method that passes, starts the proxy with it
+       proxy            listens on 127.0.0.1 and applies one method (--method) to every connection
+       check DOMAIN     runs one method once (--method or --noise)
+       hops [DOMAIN]    counts the hops and finds the decoy TTL; with DOMAIN, also where the middlebox sits
+       list             every method, by group, with what it does
+       help             this manual
+
+OPTIONS
+       After the command, in any order, as --name VALUE or --name=VALUE. The default is in brackets."""
+
+MAN_METHODS = f"""
+METHODS
+       The full table is printed by: snimirage list
+{{groups}}
+
+       A blocklist (the firewall blocks the name):      hide-record first, then the other hide-* methods
+       A whitelist (only listed names work well):       spoof-hello --sni WHITELISTED_DOMAIN, then spoof-get, spoof-post
+       The same, and the server answers on plain HTTP:  host-white --port 80 --sni WHITELISTED_DOMAIN"""
+
+MAN_TAIL = f"""
+EXAMPLES
+       snimirage test your.domain --ip CDN_IP
+       snimirage test your.domain --ip CDN_IP --only baseline,hide,spoof-get
+       snimirage test your.domain --ip CDN_IP --sni WHITELISTED_DOMAIN --quiet --log result.json
+       snimirage test your.domain --ip CDN_IP --path /big.bin
+       snimirage check your.domain --ip CDN_IP --method spoof-hello --sni WHITELISTED_DOMAIN
+       snimirage proxy --ip CDN_IP --method hide-record --lport 9000
+       snimirage proxy --ip CDN_IP --method spoof-hello --sni WHITELISTED_DOMAIN --ttl 9
+       snimirage proxy --ip CDN_IP --port 80 --method host-abs
+       snimirage proxy --ip SERVER_IP --port 53 --method udp-dns
+
+       Try a running proxy:
+              curl --resolve your.domain:{DEFAULT['lport']}:127.0.0.1 https://your.domain:{DEFAULT['lport']}/
+              curl -H "Host: your.domain" http://127.0.0.1:{DEFAULT['lport']}/          (with --port 80)
+       xray: outbound address 127.0.0.1, port {DEFAULT['lport']}, serverName stays your.domain.
+       UDP methods: point the QUIC client at UDP 127.0.0.1:{DEFAULT['lport']}.
+
+EXIT STATUS
+       0      ok (test: at least one method passed)
+       1      failed
+       2      stopped with an ERROR line: bad arguments, or the server or the local port cannot be reached
+       130    interrupted
+
+       Stop the proxy with Ctrl+C, or with kill when it runs in the background."""
+
+def help_text():
+    bold = lambda text: f"\033[{BOLD}m{text}\033[0m" if sys.stdout.isatty() else text
+    lines = [MAN_HEAD]
+    indent = " " * MAN_INDENT
+    for title, args in ARGUMENTS:
+        lines.append("")
+        lines.append(" " * GROUP_INDENT + title.strip()[:1].upper() + title.strip()[1:])
+        for arg in args:
+            text = arg.text.format(default=arg.default, low=arg.low, high=arg.high).split("\n")
+            lines.append(f"{indent}{'--' + arg.name + ('' if arg.kind == 'flag' else ' ' + arg.shown):<{OPTION_WIDTH}} {text[0]}")
+            lines += [indent + " " * (OPTION_WIDTH + 1) + more.strip() for more in text[1:]]
+    groups = "\n".join(f"{indent}{title}" for key, title in GROUPS)
+    page = "\n".join(lines) + "\n" + MAN_METHODS.format(groups=groups) + "\n" + MAN_TAIL
+    return re.sub(r"(?m)^[A-Z][A-Z ]+$", lambda found: bold(found.group(0)), page)
+
+def read_options(words, stray=""):
+    known = {arg.name: arg for arg in ALL_ARGUMENTS}
+    names = ", ".join("--" + name for name in known)
+    given = {}
+    words = list(words)
+    while words:
+        word = words.pop(0)
+        key, equals, value = word[2:].partition("=")
+        if not word.startswith("--"):
+            old = word.lstrip("-").partition("=")[0]
+            die(f"{word!r} is not an option", f"options start with two dashes: --{old}{'' if known[old].kind == 'flag' else ' ' + known[old].shown}" if old in known else stray if stray and not word.startswith("-") else f"options: {names}")
+        if key not in known:
+            close = re.sub("[-_ ]", "", key.lower())
+            die(f"unknown option --{key}", f"did you mean --{close} ?" if close in known else f"options: {names}")
+        if key in given:
+            die(f"--{key} is given twice", "give it once")
+        if known[key].kind == "flag":
+            if equals:
+                die(f"--{key} takes no value", f"write --{key} alone to turn it on, or leave it out")
+            value = "yes"
+        elif not equals:
+            if not words:
+                die(f"--{key} has no value", f"write the value after it: --{key} {known[key].shown}")
+            if words[0].startswith("--"):
+                die(f"--{key} has no value", f"write the value after it: --{key} {known[key].shown}. Write it as --{key}=VALUE when the value starts with dashes")
+            value = words.pop(0)
+        if not value:
+            die(f"--{key} has no value", f"write the value after it: --{key} {known[key].shown}")
+        given[key] = ",".join(OLD_NAMES.get(x, x) for x in value.split(",")) if key in ("method", "only") else value
+    return given
+
+def whole_number(value):
+    return int(value) if value.isascii() and value.isdigit() and len(value) <= MOST_DIGITS else None
+
+def brief(value):
+    return repr(value) if len(value) <= SHOWN_VALUE else f"{value[:SHOWN_VALUE]!r}... ({len(value)} characters)"
+
+def convert(arg, value):
+    if value is None:
+        return arg.default
+    if arg.kind == "int":
+        number = whole_number(value)
+        if number is None:
+            die(f"--{arg.name} must be a whole number of at most {MOST_DIGITS} digits, got {brief(value)}")
+        return number
+    if arg.kind == "flag":
+        return True
+    return value
+
+def known_escape(escape):
+    if re.fullmatch("[0-7]{1,3}", escape):
+        return int(escape, 8) <= HIGHEST_BYTE
+    return bool(re.fullmatch(r"x[0-9a-fA-F]{2}|[\\'\"abfnrtv]", escape))
+
+def read_noise(a, noise):
+    a.noise_raw = noise
+    if noise.lower().startswith(HEX_PREFIX):
+        digits = noise[len(HEX_PREFIX):]
+        if not re.fullmatch("([0-9a-fA-F]{2})*", digits):
+            die(f"--noise {noise!r} cannot be used: 0x must be followed by pairs of hex digits (0-9, a-f) and nothing else, no spaces", f"give {OWN_BYTES}; the built-in decoys are methods: --method noise-ssh, see ./snimirage list")
+        raw = bytes.fromhex(digits)
+    else:
+        try:
+            text = noise.encode("utf-8")
+        except UnicodeEncodeError:
+            die("--noise holds a byte that is not UTF-8 text", "give such bytes as hex, --noise 0x5349502f, or as \\xHH inside the text")
+        for found in re.finditer(r"\\(x[0-9a-fA-F]{2}|[0-7]{1,3}|.?)", noise, re.DOTALL):
+            if not known_escape(found.group(1)):
+                die(f"--noise {noise!r} cannot be used: {found.group(0)} is not a backslash escape", "the escapes are \\r \\n \\t \\0 and \\xHH (two hex digits); write a real backslash as two")
+        raw = codecs.escape_decode(text)[0]
+    if not raw:
+        die("--noise holds no bytes", f"give {OWN_BYTES}")
+    a.decoy_hex = raw.hex()
+
+def used_by(arg):
+    return [command for command, letter in COMMAND_MODE.items() if letter in arg.modes and (command != "check" or arg.name not in NOT_WITH_CHECK) or command == "check" and arg.name == "method"]
+
+def listed(words):
+    return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
+
+def wrong_mode_hint(command, arg, given):
+    if command == "hops":
+        return "hops takes --ip, --port, --iface and --sni, and the domain to probe as its first word: ./snimirage hops DOMAIN --ip SERVER_IP"
+    if command == "check" and arg.name in NOT_WITH_CHECK:
+        return "check runs one method once and starts no proxy: give the method with --method (default spoof-get)"
+    if arg.name == "method":
+        value = given["method"]
+        method = METHODS.get(value)
+        if method is None:
+            return f"{command} picks the methods itself, and {value!r} is not a method; {SEE_LIST}"
+        if not method.test:
+            return f"{command} picks the methods itself, and {value} works in the proxy only and cannot be tested: start the proxy with it to try it; {SEE_LIST}"
+        noise = " --noise BYTES" if method.takes_noise and "noise" not in given else ""
+        only = "" if command == "auto" and not method.proxy else f"To try only this one: --only {value}{noise}. "
+        without = " Leave --noise out with it." if "noise" in given and not method.takes_noise else ""
+        return f"{command} picks the methods itself. {only}To run it once: ./snimirage check DOMAIN --ip IP --method {value}{noise}.{without}"
+    return f"it belongs to {listed(used_by(arg))}; {SEE_HELP}"
+
+def parse(argv):
+    words = list(argv)
+    command = words.pop(0)
+    if command not in COMMANDS:
+        old_style = "=" in command and not command.startswith("-")
+        die(f"{command!r} is not a command", "the command comes first and options have two dashes, for example: ./snimirage test your.domain --ip CDN_IP" if old_style else "commands: proxy, test DOMAIN, auto DOMAIN, check DOMAIN, hops, list, help. For example: ./snimirage test your.domain --ip CDN_IP")
+    if command == "list":
+        if words:
+            die(f"list takes no options and no name, got {' '.join(words)}", "write it alone: ./snimirage list")
+        return types.SimpleNamespace(cmd=command)
+    name = ""
+    if command in NAMED or command == "hops" and words and not words[0].startswith("--"):
+        if not words or not words[0] or words[0].startswith("--"):
+            die(f"{command} needs the real name right after it" if command in NAMED else "the name after hops is empty", f"for example: ./snimirage {command} your.domain --ip CDN_IP")
+        name = words.pop(0)
+        if name == "help":
+            die(f"'help' cannot be the name after {command}", "for the help text: ./snimirage help")
+        check_name(name, f"the name after {command}")
+    stray = f"the domain goes right after the command, and {name!r} is already there; options start with two dashes" if name else "the domain goes right after the command: ./snimirage hops DOMAIN --ip SERVER_IP" if command == "hops" else ""
+    given = read_options(words, stray)
+    mode = "test" if command in NAMED else command
+    a = types.SimpleNamespace(cmd=mode, auto=command == "auto", check=command == "check", test=name, decoy_hex="", noise_raw="", drop_measured=False)
+    chosen = given.pop("method", None) if a.check else None
+    for arg in ALL_ARGUMENTS:
+        if arg.name in given and command not in used_by(arg):
+            die(f"--{arg.name} is not used by {command}", wrong_mode_hint(command, arg, given))
+        if arg.kind != "special":
+            setattr(a, arg.name, convert(arg, given.get(arg.name)))
+    if "noise" in given:
+        read_noise(a, given["noise"])
+    method = given.get("method")
+    if mode == "proxy":
+        takes_noise = method in METHODS and METHODS[method].takes_noise
+        if a.decoy_hex and method is None:
+            a.method = OWN_NOISE
+        elif a.decoy_hex and not takes_noise:
+            die(f"--noise is given together with --method {method}", f"--noise holds your own decoy bytes and goes with {' or '.join(name for name, m in METHODS.items() if m.takes_noise)}; leave --method out, or leave --noise out")
+        elif not a.decoy_hex and takes_noise:
+            die(f"--method {method} needs --noise", f"give {OWN_BYTES}")
+    if a.check:
+        if chosen == OWN_NOISE and not a.decoy_hex:
+            die(f"--method {chosen} needs --noise", f"give {OWN_BYTES}")
+        if a.decoy_hex and chosen not in (None, OWN_NOISE):
+            die(f"--noise is given together with --method {chosen}", f"--noise holds your own decoy bytes and goes with {OWN_NOISE}; leave --method out, or leave --noise out")
+        a.only = OWN_NOISE if a.decoy_hex else chosen or DEFAULT["method"]
+        if a.only not in METHODS or not METHODS[a.only].test:
+            die(f"check cannot run method {a.only!r}", "it takes one method that works in test mode; " + SEE_LIST)
+        if METHODS[a.only].plain_http:
+            if "port" in given and "httpport" in given:
+                die("--port and --httpport are both given", f"check tests {a.only} on --port; leave --httpport out")
+            a.port = a.httpport = a.port if "port" in given else a.httpport
+    if a.ip is None:
+        die("--ip is missing: give the IPv4 address of the server", "for example --ip 104.18.37.228")
+    drop = given.get("drop", DEFAULT["drop"])
+    if drop not in DROPS:
+        die(f"--drop must be ttl, noop or md5, got {drop!r}")
+    a.drop = DROPS[drop]()
+    if "ttl" in given:
+        if not a.drop.auto:
+            die(f"--ttl is given together with --drop {drop}", f"--ttl only goes with --drop ttl; leave --ttl out to use --drop {drop}")
+        ttl = whole_number(given["ttl"])
+        if ttl is None or not 1 <= ttl <= HIGHEST_TTL:
+            die(f"--ttl must be a whole number from 1 to {HIGHEST_TTL}, got {brief(given['ttl'])}")
+        a.drop = TtlDrop(ttl)
+    return a
+
+def check_name(name, what):
+    if not name.isascii():
+        die(f"{what} ({name!r}) is not plain ASCII", "write an internationalised name in its xn-- form")
+    if name.startswith("-"):
+        die(f"{what} ({name!r}) starts with a dash, which no host name does", "give a name such as example.com; options start with two dashes and come after the name")
+    label = f"[A-Za-z0-9_-]{{1,{LONGEST_LABEL}}}"
+    if len(name) > LONGEST_NAME or not re.fullmatch(rf"({label}\.)*{label}", name) or not any(c.isalpha() for c in name):
+        die(f"{what} ({name!r}) does not look like a host name", f"give a name such as example.com: letters, digits and hyphens in parts of 1 to {LONGEST_LABEL} characters, no address, no URL, no spaces, no dot at the end")
+
+def validate(a):
+    if not hasattr(os, "sendfile") or not sys.platform.startswith("linux"):
+        die("this tool needs Linux (sendfile zero-copy, IP_TTL, TCP_MAXSEG)", f"this system is {sys.platform}")
+    try:
+        ip = ipaddress.ip_address(a.ip)
+    except ValueError:
+        die(f"--ip must be an IPv4 address, got {a.ip!r}", "give four numbers such as 104.18.37.228. If you only have a name, resolve it on an uncensored network first: DNS for restricted names is often poisoned")
+    if ip.version != 4:
+        die(f"IPv6 is not supported ({a.ip})", "use an IPv4 address of the server")
+    for arg in ALL_ARGUMENTS:
+        if arg.low is not None and not arg.low <= getattr(a, arg.name) <= arg.high:
+            die(f"--{arg.name} must be between {arg.low} and {arg.high}, got {getattr(a, arg.name)}")
+    if a.iface:
+        try:
+            socket.if_nametoindex(a.iface)
+        except OSError:
+            die(f"network interface {a.iface!r} does not exist", "interfaces on this machine: " + ", ".join(n for _, n in socket.if_nameindex() if not n.startswith(("veth", "br-", "docker", "lo"))))
+    check_name(a.sni, "the name in --sni")
+    if not a.path.startswith("/") or re.search(r"[\x00-\x20\x7f]", a.path):
+        die(f"--path must start with / and contain no spaces, tabs or line ends, got {a.path!r}")
+    if a.ciphers:
+        try:
+            ssl.create_default_context().set_ciphers(a.ciphers)
+        except ssl.SSLError:
+            die(f"--ciphers {a.ciphers!r} is not a cipher list OpenSSL accepts", "for example ECDHE+AESGCM or ECDHE+CHACHA20:ECDHE+AESGCM; list them with: openssl ciphers")
+    if a.log:
+        try:
+            open(a.log, "a").close()
+        except OSError as e:
+            die(f"cannot write the JSON log {a.log!r}: {e.strerror or e}", "--log takes a file in a folder that exists and that you may write to")
+    wanted = a.only.split(",") if a.only else []
+    if "" in wanted:
+        die(f"--only {a.only!r} has an empty word", "separate the methods and groups with single commas, for example --only plain,hide-record")
+    bad = [word for word in wanted if not selected_by(word)]
+    if bad:
+        die(f"--only: {', '.join(bad)} is not a method or a group", "methods and groups: ./snimirage list")
+    bad = [word for word in wanted if not any(m.test for m in selected_by(word))]
+    if bad:
+        die(f"--only: {', '.join(bad)} works in the proxy only and cannot be tested", f"leave it out of --only, and start the proxy with it to try it; {SEE_LIST}")
+    if OWN_NOISE in wanted and not a.decoy_hex:
+        die(f"--only {OWN_NOISE} needs --noise", f"give {OWN_BYTES}")
+    if a.decoy_hex and wanted and not any(METHODS[OWN_NOISE].selected_by(word) for word in wanted):
+        die(f"--noise is given, but --only {a.only} leaves out {OWN_NOISE}, the method that sends those bytes", f"add {OWN_NOISE} to --only, or leave --noise out")
+    bad = [word for word in a.cut.split(",") if a.cut and not re.fullmatch(CUT_POSITION, word)]
+    if bad:
+        die(f"--cut: {', '.join(brief(word) for word in bad)} is not a cut position", "a position is a byte number or one of name, mid, end, sld, midsld, ext, each optionally with +N or -N, or the word labels; several are separated by commas, for example --cut name+1,midsld")
+    if a.cmd != "proxy":
+        return
+    if a.method not in METHODS:
+        die(f"unknown method {a.method!r}", SEE_LIST)
+    method = METHODS[a.method]
+    if not method.proxy:
+        die(f"method {a.method!r} cannot be used in proxy mode: it changes the ClientHello itself, and the proxy relays a ClientHello the client already built", SEE_LIST)
+    if method.plain_http and a.port == HTTPS_PORT:
+        die(f"the {a.method} method speaks plain HTTP, but --port is {HTTPS_PORT}", f"add --port {HTTP_PORT}, or another plain HTTP port of the server such as 8080")
+    if method.datagram and a.drop.tcp_only:
+        die(f"{a.drop.option} is a TCP option and cannot stop a UDP decoy", "use --drop ttl with the udp-* methods")
