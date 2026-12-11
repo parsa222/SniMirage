@@ -63,6 +63,8 @@ static const long kMaxRequests = 1000000;
 static const long kMaxTtl = 255;
 static const size_t kMaxNameBytes = 255;
 static const char *kResetsTheServerIgnores = "rstbadseq,rstfutseq,rstbadsum,rstmd5";
+static const char *kTestedMixes[] = {"ttl,rst", "badsum,ttl", "badsum,md5", "badsum,badseq", "badsum,badack", "badsum,noack", "badsum,oldts", "badsum,futseq", "badsum,noflags",
+                                      "badsum,rst", "badsum,ttl,rst", "badsum,md5,rst", "badsum,ttl,md5,badseq", "rstbadsum,rstmd5", "rstbadsum,rstnoack", "rstbadsum,rstx3"};
 static const uint16_t kFragmentId = 0x5151;
 static const uint16_t kMoreFragments = 0x2000;
 static const char *kLargeHelloGroups = "X25519MLKEM768:X25519";
@@ -78,7 +80,7 @@ enum Group { kDecoyKind, kDecoyOther, kReset, kSinglePacket, kPlacement };
 static const char *kGroupHeadings[] = {
     "decoy kinds (the decoy is a ClientHello for WHITELISTED_DOMAIN, sent after the TCP handshake):",
     "",
-    "resets (each word sends a reset, ttl DECOY_TTL, else 64; words combine, for example rstnoack,rstx3):",
+    "resets (each word sends a reset, ttl DECOY_TTL, else 64. Words combine, for example rstnoack,rstx3):",
     "other single packets (after the TCP handshake, before the ClientHello):",
     "placements:",
 };
@@ -126,7 +128,7 @@ static const MethodWord kMethodWords[] = {
     {"twofins", kPlacement, "sends two FINs with ttl DECOY_TTL before the SYN"},
     {"rstfirst", kPlacement, "sends a reset with ttl DECOY_TTL before the SYN"},
     {"wscale", kPlacement, "sends a SYN with ttl DECOY_TTL, MSS 536 and window scale 14 before the real SYN"},
-    {"tworec", kPlacement, "sends the decoy (ttl DECOY_TTL), then record 2 of the real ClientHello; the kernel resends record 1"},
+    {"tworec", kPlacement, "sends the decoy (ttl DECOY_TTL), then record 2 of the real ClientHello. The kernel resends record 1"},
     {"ipfrag", kPlacement, "sends the real ClientHello as two IP fragments cut inside the name"},
     {"ipfragrev", kPlacement, "sends the real ClientHello as two IP fragments cut inside the name, second first"},
     {"segrev", kPlacement, "sends the real ClientHello as two TCP segments cut inside the name, second first"},
@@ -267,8 +269,9 @@ static void printMethods() {
         std::cout << "  " << std::left << std::setw(10) << entry.word << entry.text << "\n";
     }
     std::cout << "rules:\n";
-    std::cout << "  DECOY_TTL is --ttl, or the hop count to the server minus " << kTtlBelowServer << "; without it a reset has ttl " << kFullTtl << "\n";
-    std::cout << "  not together: md5 with ao; two of tworec, ipfrag, ipfragrev, segrev; tsup needs a decoy kind, not tworec\n";
+    std::cout << "  DECOY_TTL is --ttl, or the hop count to the server minus " << kTtlBelowServer << ". Without it a reset has ttl " << kFullTtl << "\n";
+    std::cout << "  not together: md5 with ao, or two of tworec, ipfrag, ipfragrev, segrev. tsup needs a decoy kind, not tworec\n";
+    std::cout << "  not together: two of badseq, oldseq, futseq, seqovl. badack with futack. noack with noflags. dataofs with md5 or ao. none with a decoy kind\n";
     std::cout << "  not in proxy: tworec, ipfrag, ipfragrev, segrev, rstlate (they need the ClientHello or the TLS state)\n";
 }
 
@@ -302,11 +305,11 @@ static void printHelp() {
     std::cout << heading("DESCRIPTION");
     std::cout << "       Opens a real TCP connection to IP and injects crafted packets around its start from a raw socket:\n";
     std::cout << "       decoy ClientHellos the server must not accept, resets the server never honours, and other single\n";
-    std::cout << "       packets. A middlebox that reads them treats the connection differently; the server does not.\n";
+    std::cout << "       packets. A middlebox that reads them treats the connection differently. The server does not.\n";
     std::cout << "       Needs root for the raw socket, the packet socket and TCP_REPAIR. Linux, IPv4.\n\n";
     std::cout << "       DOMAIN is the real domain, the one the firewall restricts. IP is an IPv4 address of its server or CDN.\n\n";
     std::cout << heading("COMMANDS");
-    std::cout << "       test DOMAIN    runs every method once: REQUESTS HEAD requests on one connection each; PASS = all answered\n";
+    std::cout << "       test DOMAIN    runs every method and some combinations: REQUESTS HEAD requests on one connection each. PASS = all answered\n";
     std::cout << "       check DOMAIN   runs one method and prints every packet of the connection\n";
     std::cout << "       proxy          listens on 127.0.0.1, applies the method to every connection, then relays it\n";
     std::cout << "       hops           counts the hops to the server and prints the decoy ttl\n";
@@ -319,7 +322,7 @@ static void printHelp() {
     std::cout << "       --sni DOMAIN   whitelisted domain the decoys carry (" << kDefaultWhitelistedName << ")\n";
     std::cout << "       --ttl N        decoy ttl, 1-" << kMaxTtl << " (hop count to the server minus " << kTtlBelowServer << ")\n";
     std::cout << "       --requests N   HEAD requests on the connection, 1-" << kMaxRequests << " (test " << kDefaultTestRequests << ", check 1)\n";
-    std::cout << "       --only LIST    test: only these methods; join the words of one method with +: rst,ttl+rst (all)\n";
+    std::cout << "       --only LIST    test: only these methods. Join the words of one method with +: rst,ttl+rst (all)\n";
     std::cout << "       --log FILE     test: appends the full trace of every run to FILE (off)\n";
     std::cout << "       --port N       server port (" << kDefaultServerPort << ")\n";
     std::cout << "       --lport N      proxy: local port (" << kDefaultLocalPort << ")\n";
@@ -670,6 +673,11 @@ static std::string methodProblem(const std::string &method, bool forProxy) {
         if (!isMethodWord(one)) return "unknown METHOD word '" + one + "'";
     }
     if (has(method, "md5") && has(method, "ao")) return "md5 and ao cannot be combined";
+    if (has(method, "badseq") + has(method, "oldseq") + has(method, "futseq") + has(method, "seqovl") > 1) return "use only one of badseq, oldseq, futseq, seqovl";
+    if (has(method, "badack") && has(method, "futack")) return "badack and futack cannot be combined";
+    if (has(method, "noack") && has(method, "noflags")) return "noack and noflags cannot be combined";
+    if (has(method, "dataofs") && (has(method, "md5") || has(method, "ao"))) return "dataofs cannot be combined with md5 or ao";
+    if (has(method, "none") && hasAnyOf(method, wordsIn(kDecoyKind).c_str())) return "none sends no decoy and cannot be combined with a decoy kind";
     if (has(method, "tsup") && (!hasDecoy(method) || has(method, "tworec"))) return "tsup needs a decoy kind and cannot be used with tworec";
     if (has(method, "tworec") + has(method, "ipfrag") + has(method, "ipfragrev") + has(method, "segrev") > 1) return "use only one of tworec, ipfrag, ipfragrev, segrev";
     if (forProxy && hasAnyOf(method, kNeedTheClientHello)) return "the proxy cannot do tworec, ipfrag, ipfragrev, segrev or rstlate";
@@ -1128,7 +1136,7 @@ static std::string textOf(const std::string &method) {
     for (const MethodWord &entry : kMethodWords) {
         if (method == entry.word) return entry.text;
     }
-    return "";
+    return "combines these words (join them with + in --only)";
 }
 
 
@@ -1148,9 +1156,12 @@ static int runTests(Options options) {
         for (const MethodWord &entry : kMethodWords) {
             if (!has(kNotTestedAlone, entry.word) && std::string(entry.word) != "none") methods.push_back(entry.word);
         }
-        methods.push_back("ttl,rst");
+        for (const char *mix : kTestedMixes) methods.push_back(mix);
     }
     std::cout << label("TEST") << methods.size() << " methods, " << options.requests << " requests each on one connection to " << options.serverIp << ":" << options.port << ", real name " << paint(kRealColor, options.realName) << ", decoy name " << paint(kDecoyColor, options.whitelistedName) << ", decoy ttl " << options.decoyTtl << "\n\n";
+    size_t longest = 0;
+    for (const std::string &method : methods) longest = std::max(longest, method.size());
+    int nameWidth = static_cast<int>(longest) + 2;
     int passed = 0;
     bool unrestricted = false;
     std::string firstPassing;
@@ -1175,12 +1186,14 @@ static int runTests(Options options) {
         int status = 0;
         waitpid(child, &status, 0);
         bool pass = answered == options.requests;
+        std::string shown = method;
+        std::replace(shown.begin(), shown.end(), ',', '+');
         if (pass && method == "none") unrestricted = true;
         if (pass && method != "none") {
             passed++;
             if (firstPassing.empty() && methodProblem(method, true).empty()) firstPassing = method;
         }
-        std::cout << "  " << std::left << std::setw(11) << method << (pass ? paint(kGoodColor, "PASS") : paint(kBadColor, "FAIL")) << "  " << std::right << std::setw(3) << answered << "/" << options.requests << "  " << std::setw(5) << std::setprecision(1) << secondsSinceStart() - began << std::setprecision(6) << " s  " << textOf(method) << std::endl;
+        std::cout << "  " << std::left << std::setw(nameWidth) << shown << (pass ? paint(kGoodColor, "PASS") : paint(kBadColor, "FAIL")) << "  " << std::right << std::setw(3) << answered << "/" << options.requests << "  " << std::setw(5) << std::setprecision(1) << secondsSinceStart() - began << std::setprecision(6) << " s  " << textOf(method) << std::endl;
     }
     std::cout << "\n" << label("RESULT") << passed << " of " << methods.size() - (methods[0] == "none") << " methods passed\n";
     if (unrestricted) std::cout << "        none passed too: this name is not restricted on this line, so the table shows only which methods do no harm\n";
@@ -1240,7 +1253,7 @@ int main(int argc, char **argv) {
         printMethods();
         return 0;
     }
-    if (!has("test,check,proxy,hops", options.command)) return badArguments("unknown command '" + options.command + "'");
+    if (options.command.find(',') != std::string::npos || !has("test,check,proxy,hops", options.command)) return badArguments("unknown command '" + options.command + "'");
     bool takesName = options.command == "test" || options.command == "check";
     for (int at = 2; at < argc; at++) {
         std::string word = argv[at];

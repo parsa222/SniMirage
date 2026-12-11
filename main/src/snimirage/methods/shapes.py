@@ -11,6 +11,11 @@ STUN_BINDING_REQUEST = bytes.fromhex("0001")
 STUN_NO_ATTRIBUTES = bytes.fromhex("0000")
 STUN_MAGIC_COOKIE = bytes.fromhex("2112a442")
 STUN_TRANSACTION_ID_BYTES = 12
+H2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+H2_EMPTY_SETTINGS = bytes.fromhex("000000040000000000")
+MASQUE_PATH = "/.well-known/masque/udp/1.1.1.1/443/"
+WEBSOCKET_HEADERS = b"Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+MASQUE_HEADERS = b"Connection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n"
 
 def cut_or_filled(what, own_length, n):
     if n < own_length:
@@ -62,11 +67,11 @@ class OtherHello(Shape):
         return f"ClientHello for {a.sni} len={len(decoy)} (its first {len(decoy)} bytes, which end before the SNI)"
 
 class Request(Shape):
-    def __init__(self, verb, path):
-        self.verb, self.path = verb, path
+    def __init__(self, verb, path, headers=b""):
+        self.verb, self.path, self.headers = verb, path, headers
 
     def build(self, n, a):
-        head = f"{self.verb} {self.path} HTTP/1.1\r\nHost: {a.sni}\r\n".encode() + PAD_HEADER
+        head = f"{self.verb} {self.path} HTTP/1.1\r\nHost: {a.sni}\r\n".encode() + self.headers + PAD_HEADER
         return (head + PAD_LETTER * max(0, n - len(head) - len(HEAD_END)) + HEAD_END)[:n]
 
     def describe(self, decoy, a):
@@ -90,5 +95,6 @@ class STUN(Shape):
 SSH = Noise("noise-ssh", b"SSH-2.0-OpenSSH_9.7p1\r\n")
 SIP = Noise("noise-sip", b"SIP/2.0\r\n")
 HTTP_ANSWER = Noise("noise-http", b"HTTP/1.1 200 OK\r\n\r\n")
+H2_OPENING = Noise("noise-h2", H2_PREFACE + H2_EMPTY_SETTINGS)
 SOCKS = Noise("noise-socks", b"\x05\x00")
 APPDATA = Noise("noise-appdata", bytes.fromhex("17030300100102030405060708090a0b0c0d0e0f10"))

@@ -208,6 +208,7 @@ class Mss(Hide):
 
 class Window(Hide):
     whole = True
+    on_second_hello = "sent unchanged, the window is back to normal by then"
 
     def prepare(self, s, ip, port, a):
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_WINDOW_CLAMP, SMALLEST_WINDOW_ASKED)
@@ -269,18 +270,18 @@ class FastOpen(Hide):
         return f" (TCPI_OPT_SYN_DATA: {'data in the SYN acked' if acked else 'data in the SYN NOT acked, no Fast Open cookie or the path dropped it'})"
 
 METHODS = [
-    Split("hide-split", f"sends the ClientHello as two TCP segments {SPLIT_PAUSE_MS} ms apart, cut in the middle of the SNI"),
-    Records("hide-record", "sends the ClientHello as two TLS records, cut in the middle of the SNI, in one send", at=()),
-    RecordSegments("hide-record-split", f"sends the two TLS records of hide-record one by one, each after the ACK of the one before (at most {RECORD_ACK_WAIT_MS} ms)", at=()),
-    Records("hide-record-first", "cuts the ClientHello into two TLS records after the first byte of the SNI", at=(1,)),
-    Records("hide-record-last", "cuts the ClientHello into two TLS records one byte before the end of the SNI", at=(-1,)),
-    Records("hide-record3", "cuts the ClientHello into three TLS records, after the first byte of the SNI and one byte before its end", at=(1, -1)),
-    Urgent("hide-urgent", "inserts one urgent byte (MSG_OOB) in the middle of the SNI"),
-    UrgentLead("hide-urgent-lead", f"sends --lead urgent bytes (MSG_OOB) {URGENT_EACH_PAUSE_MS} ms apart, then the unchanged ClientHello"),
+    Split("hide-split", f"sends the ClientHello as two TCP segments {SPLIT_PAUSE_MS} ms apart, cut inside the SNI"),
+    Records("hide-record", "sends the ClientHello as two TLS records cut inside the SNI, in one send", at=()),
+    RecordSegments("hide-record-split", f"sends the two records one by one, each after the previous ACK (max {RECORD_ACK_WAIT_MS} ms)", at=()),
+    Records("hide-record-first", "cuts the ClientHello into two TLS records after the first SNI byte", at=(1,)),
+    Records("hide-record-last", "cuts the ClientHello into two TLS records one byte before the SNI end", at=(-1,)),
+    Records("hide-record3", "cuts the ClientHello into three TLS records, after the first SNI byte and one byte before its end", at=(1, -1)),
+    Urgent("hide-urgent", "inserts one urgent byte (MSG_OOB) inside the SNI"),
+    UrgentLead("hide-urgent-lead", f"sends --lead urgent bytes (MSG_OOB) {URGENT_EACH_PAUSE_MS} ms apart, then the ClientHello"),
     UrgentWhite("hide-urgent-white",
-        f"sends an SNI extension for WHITELISTED_DOMAIN as urgent bytes (MSG_OOB), one per TCP segment, before the real one; experimental"),
-    Disorder("hide-disorder", f"sends the ClientHello up to the middle of the SNI with IP TTL {DYING_TTL}, then the rest; the kernel resends the first part"),
-    Mss("hide-mss", "sets TCP_MAXSEG to --mss before connect, so the ClientHello leaves in small TCP segments; for the whole connection"),
-    Window("hide-window", f"sets the smallest TCP_WINDOW_CLAMP before connect; caps downloads at {UNSCALED_WINDOW_KB} KB per round trip, auto skips it"),
-    FastOpen("hide-syn", "sends the first bytes of the ClientHello inside the SYN (TCP Fast Open), after one empty connection for a cookie if needed"),
+        "sends a WHITELISTED_DOMAIN SNI extension as urgent bytes (MSG_OOB) before the real one. Experimental"),
+    Disorder("hide-disorder", f"sends the ClientHello up to mid-SNI with IP TTL {DYING_TTL}, then the rest"),
+    Mss("hide-mss", "sets TCP_MAXSEG to --mss before connect, so the ClientHello leaves in small segments"),
+    Window("hide-window", f"sets the smallest TCP_WINDOW_CLAMP. Caps downloads at {UNSCALED_WINDOW_KB} KB per round trip, auto skips it"),
+    FastOpen("hide-syn", "sends the first ClientHello bytes inside the SYN (TCP Fast Open)"),
 ]

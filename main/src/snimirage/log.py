@@ -1,6 +1,6 @@
-import json, re, sys, threading, time, types
+import json, re, sys, textwrap, threading, time, types
 
-settings = types.SimpleNamespace(verbose=True, iface="", ciphers="", jsonlog="", decoy="", real="")
+settings = types.SimpleNamespace(verbose=True, iface="", ciphers="", alpn="http/1.1", jsonlog="", decoy="", real="")
 
 CTX = threading.local()
 PRINTING = threading.Lock()
@@ -14,6 +14,11 @@ NOTE = "NOTE"
 RESULT = "RESULT"
 KERNEL = "KERNEL"
 LABEL_WIDTH = 8
+SCREEN_WIDTH = 110
+MANUAL_WIDTH = 75
+ERROR_INDENT = "       "
+KEPT_TOGETHER = r"\./snimirage .*?(?=\. [A-Z]|\.?$)|\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC|\b[\d.]+ m?s\b"
+KEPT_SPACE = "\0"
 ACK_FLAG = "."
 SHOWN_TAGS = ("conn", "flow")
 SHOWN_TEXT_BYTES = 24
@@ -78,6 +83,11 @@ def colored(text):
     kinds, pattern = colour_pattern()
     return pattern.sub(lambda m: paint(COLOUR_OF[kinds[m.lastindex - 1]], m.group(0)), text)
 
+def wrapped(text, width, indent=""):
+    kept = re.sub(KEPT_TOGETHER, lambda found: found.group(0).replace(" ", KEPT_SPACE), text)
+    lines = textwrap.wrap(kept, width, subsequent_indent=indent, break_long_words=False, break_on_hyphens=False) or [kept]
+    return [line.replace(KEPT_SPACE, " ") for line in lines]
+
 def shown_line(label, text):
     if label == RESULT:
         word, space, rest = text.partition(" ")
@@ -89,13 +99,15 @@ def gap():
 
 def say(label, text, at=None, under=(), packets=(), always=False, tag=None, **facts):
     tag = getattr(CTX, "tag", {}) if tag is None else tag
-    lines = [text if at is None else f"{elapsed(at)} {text}", *under, *map(packet_line, packets)]
+    head_text = text if at is None else f"{elapsed(at)} {text}"
     if settings.verbose or always:
         who = "".join(f"[{key} {tag[key]}] " for key in SHOWN_TAGS if key in tag)
+        hang = len(head_text) - len(text) if at is not None else len(text.split("  ")[0]) + 2 if label == RESULT else 2
+        lines = [*(wrapped(head_text, SCREEN_WIDTH - LABEL_WIDTH - len(who), " " * hang) if always else [head_text]), *under, *map(packet_line, packets)]
         head = paint(BOLD_YELLOW if label == NOTE else BOLD_CYAN, label) + " " * max(1, LABEL_WIDTH - len(label))
         blank = "\n" if getattr(CTX, "gap", False) else ""
         CTX.gap = False
-        shown = "\n".join((head if k == 0 else " " * LABEL_WIDTH) + who + shown_line(label, line) for k, line in enumerate(lines))
+        shown = "\n".join((head if k == 0 else " " * LABEL_WIDTH) + who + shown_line(label if k == 0 else "", line) for k, line in enumerate(lines))
         with PRINTING:
             print(blank + shown, flush=True)
     if settings.jsonlog:
@@ -137,5 +149,6 @@ def show(b):
     return f"hex {b[:SHOWN_HEX_BYTES].hex()}{'...' if len(b) > SHOWN_HEX_BYTES else ''}"
 
 def die(msg, hint=""):
-    print(f"ERROR: {msg}" + (f"\n       {hint}" if hint else ""), file=sys.stderr, flush=True)
+    lines = wrapped(f"ERROR: {msg}", SCREEN_WIDTH, ERROR_INDENT) + (wrapped(ERROR_INDENT + hint, SCREEN_WIDTH, ERROR_INDENT) if hint else [])
+    print("\n".join(lines), file=sys.stderr, flush=True)
     sys.exit(EXIT_BAD_USE)

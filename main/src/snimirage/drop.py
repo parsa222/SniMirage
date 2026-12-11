@@ -25,6 +25,10 @@ TTL_TRIES_DOWN = 5
 NEAR_HOPS = 2
 FAR_HOPS = 30
 TTL_MARGIN = 2
+RESET_ON_CLOSE = struct.pack('ii', 1, 0)
+POST_TTL_BREAK_1, POST_TTL_BREAK_2 = "PostTTLBreak_Method1", "PostTTLBreak_Method2"
+BAND_ABOVE_DECOY = 4
+HIGHEST_IP_TTL = 255
 
 def server_hops(ip, port):
     ttl_of = {}
@@ -111,6 +115,7 @@ def decoy_reaches(ip, port, hello, ttl):
     finally:
         try:
             s.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, NORMAL_TTL)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, RESET_ON_CLOSE)
         except OSError:
             pass
         s.close()
@@ -184,6 +189,11 @@ class Drop:
     tcp_only = False
     label = ""
     mark = ""
+    ramp = False
+    low_band = False
+
+    def before_connect(self, s):
+        pass
 
     def start(self, s):
         pass
@@ -233,6 +243,28 @@ class TtlDrop(Drop):
     def stop_call(self, fd, normal_ttl):
         return f"setsockopt(fd {fd}, IP_TTL, {normal_ttl})"
 
+class RampTtl(AutoTtl):
+    key = POST_TTL_BREAK_1
+    option = f"--drop {POST_TTL_BREAK_1}"
+    ramp = True
+
+class LowBandAuto(AutoTtl):
+    key = POST_TTL_BREAK_2
+    option = f"--drop {POST_TTL_BREAK_2}"
+    low_band = True
+
+class LowBandTtl(TtlDrop):
+    low_band = True
+
+    def __init__(self, ttl):
+        super().__init__(ttl)
+        self.band = min(HIGHEST_IP_TTL, ttl + BAND_ABOVE_DECOY)
+        self.key = f"{POST_TTL_BREAK_2} ttl={ttl} band={self.band}"
+        self.option = f"--drop {POST_TTL_BREAK_2} --ttl {ttl}"
+
+    def before_connect(self, s):
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, self.band)
+
 class Md5Drop(Drop):
     key = "md5"
     option = "--drop md5"
@@ -278,7 +310,7 @@ class NoopDrop(Drop):
     def stop_call(self, fd, normal_ttl):
         return f"setsockopt(fd {fd}, IP_OPTIONS, none)"
 
-DROPS = {"ttl": AutoTtl, "noop": NoopDrop, "md5": Md5Drop}
+DROPS = {"ttl": AutoTtl, "noop": NoopDrop, "md5": Md5Drop, POST_TTL_BREAK_1: RampTtl, POST_TTL_BREAK_2: LowBandAuto}
 
 def drop_without_ttl():
     trial = socket.socket()
@@ -294,12 +326,16 @@ def resolve_drop(a, name, udp=False):
     if not a.drop.auto:
         return
     a.drop_measured = True
+    wanted = a.drop
     start_clock()
     say('HOPS', f"measuring the path to {a.ip}:{a.port}{' over TCP, for the UDP relay' if udp else ''}", always=True)
     ttl, hops, firewall_at, why = discover_ttl(a.ip, a.port, name, None if udp else a.sni)
     if udp and not hops:
         die(f"cannot measure the hop count: nothing answers on TCP port {a.port} of {a.ip}", "give the decoy TTL yourself with --ttl N (measure it with: snimirage hops --ip IP --port a-TCP-port-that-answers), or use --drop noop")
-    a.drop = TtlDrop(ttl) if ttl else NoopDrop() if udp else drop_without_ttl()
+    a.path_ttl, a.path_hops, a.path_firewall, a.ramp = ttl, hops, firewall_at, wanted.ramp
+    if wanted.low_band and not ttl:
+        die(f"{wanted.option} needs a decoy TTL, and none could be measured: {why}", "give it yourself with --ttl N")
+    a.drop = LowBandTtl(ttl) if wanted.low_band else TtlDrop(ttl) if ttl else NoopDrop() if udp else drop_without_ttl()
     say('DROP', f"{why} -> {a.drop.option}", always=True)
     gap()
 
@@ -431,6 +467,7 @@ def wait_until_sent_and_acked(s, resent_before):
 
 def swap_send(s, real, decoy, a, tail, offset=0, what=""):
     normal_ttl = s.getsockopt(socket.IPPROTO_IP, socket.IP_TTL)
+    drop = a.drop
     fd = path = mapped = None
     out, n, what = s.fileno(), len(real), what or seen_as(real)
     try:
@@ -441,11 +478,13 @@ def swap_send(s, real, decoy, a, tail, offset=0, what=""):
         if len(decoy) != len(real):
             raise OSError(f"internal error: the decoy has {len(decoy)} bytes and the bytes it stands for {len(real)}")
         wrote = os.write(fd, decoy)
+        if wrote != len(decoy):
+            raise OSError(f"write stored {wrote} of {len(decoy)} decoy bytes")
         mapped = mmap.mmap(fd, len(real))
         t0 = time.time()
         while tcp_info(s, NOTSENT) and time.time() - t0 < QUEUE_WAIT:
             time.sleep(QUEUE_POLL)
-        a.drop.start(s)
+        drop.start(s)
         stamped = request_send_stamps(s)
         s.setsockopt(socket.IPPROTO_IP, IP_RECVERR, 1)
         sent_at = clock()
@@ -466,9 +505,9 @@ def swap_send(s, real, decoy, a, tail, offset=0, what=""):
             left = ""
         gap()
         say('FILE', f"{made} = fd {fd}, write(fd {fd}, {len(decoy)}) = {wrote}, mmap(fd {fd}, {n})")
-        say(a.drop.label, a.drop.start_call(out))
+        say(drop.label, drop.start_call(out))
         say('ICMP', f"setsockopt(fd {out}, IP_RECVERR, 1)")
-        show_send(s, sent_at, offset, offset + n, f"decoy, {seen_as(decoy)}", call=f"sendfile(fd {out} <- fd {fd}, offset 0, {n}) = {sent}", ttl=a.drop.ttl or normal_ttl, options=a.drop.mark)
+        show_send(s, sent_at, offset, offset + n, f"decoy, {seen_as(decoy)}", call=f"sendfile(fd {out} <- fd {fd}, offset 0, {n}) = {sent}", ttl=drop.ttl or normal_ttl, options=drop.mark)
         say('QUEUE', f"SO_TIMESTAMPING {f'tx stamps {stamps}' if stamped else 'refused'}, notsent {unsent}, {queue_ms:.0f} ms after sendfile{left}", at=clock())
         if stamped:
             s.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPING, 0)
@@ -479,7 +518,7 @@ def swap_send(s, real, decoy, a, tail, offset=0, what=""):
         mapped[:] = real
         mapped.flush()
         late = tcp_info(s, NOTSENT)
-        a.drop.stop(s, normal_ttl)
+        drop.stop(s, normal_ttl)
         swapped = counters(s)
         retransmits_before = tcp_info(s, RETRANS, -1)
         gap()
@@ -489,7 +528,7 @@ def swap_send(s, real, decoy, a, tail, offset=0, what=""):
         else:
             partly = f"; only the first {len(decoy) - late} decoy bytes were sent" if late else ""
             say('SWAP', f"mmap[0:{n}] overwritten after {a.pause} ms pause: {seen_as(decoy)} -> {what}{partly}", at=swap_at)
-        say(a.drop.label, a.drop.stop_call(out, normal_ttl))
+        say(drop.label, drop.stop_call(out, normal_ttl))
         count_send_stamps(s, 0)
         s.setsockopt(socket.IPPROTO_IP, IP_RECVERR, 0)
         e = s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
@@ -515,14 +554,14 @@ def swap_send(s, real, decoy, a, tail, offset=0, what=""):
         retransmits = tcp_info(s, RETRANS, -1)
         resent = counters(s)["retrans_bytes"] - swapped["retrans_bytes"]
         if not unsent and (acked_before_swap or (retransmits_before >= 0 and retransmits == retransmits_before)):
-            raise DecoyReached(f"the decoy reached the server ({a.drop.option}): {'acked before the swap' if acked_before_swap else 'acked with tcpi_total_retrans +0'}, so the server has the decoy and not the real ClientHello")
+            raise DecoyReached(f"the decoy reached the server ({drop.option}): {'acked before the swap' if acked_before_swap else 'acked with tcpi_total_retrans +0'}, so the server has the decoy and not the real ClientHello")
         if resent > 0 or (retransmits_before >= 0 and retransmits > retransmits_before):
             counted = f", tcpi_total_retrans +{retransmits - retransmits_before}" if retransmits_before >= 0 and retransmits >= 0 else ''
             show_send(s, resent_at, offset, offset + n, what, call=f"kernel retransmission from the mmap: tcpi_bytes_retrans +{resent}{counted}", ttl=normal_ttl, label='RESEND', ack=swapped["bytes_received"] + 1)
         say('ACK', f"unacked 0, notsent 0, {(time.time() - t1) * 1000:.0f} ms after the swap", at=clock())
     finally:
         try:
-            a.drop.stop(s, normal_ttl)
+            drop.stop(s, normal_ttl)
         except OSError:
             pass
         quiet_error_queue(s)

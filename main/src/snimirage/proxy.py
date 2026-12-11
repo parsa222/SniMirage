@@ -1,4 +1,4 @@
-import errno, os, select, signal, socket, struct, sys, threading, time
+import copy, errno, os, select, signal, socket, struct, sys, threading, time
 from .log import EXIT_INTERRUPTED, LABEL_WIDTH, clock, datagram, die, gap, jlog, say, start_clock, ts
 from .net import CONNECTING, DecoyReached, check_reach, explain, mksock
 from .tls import HANDSHAKE_HEADER, HANDSHAKE_RECORD, RANDOM_BYTES, RECORD_HEADER, VERSION_BYTES, record_end, sni_span
@@ -77,10 +77,12 @@ class DecoyWatch:
     def server_replied(self):
         self.reached = 0
 
-    def decoy_reached(self, a):
+    def decoy_reached(self, a, used):
         if not self.lock.acquire(False):
             return
         try:
+            if used != a.drop:
+                return
             self.reached += 1
             if self.reached >= DECOYS_REACHED_BEFORE_SWITCH and a.drop.ttl:
                 new = drop_without_ttl()
@@ -89,9 +91,10 @@ class DecoyWatch:
             else:
                 say('HOPS', f"the decoy reached the server: measuring the path to {a.ip}:{a.port} again", at=clock(), always=True)
                 ttl, _, _, why = discover_ttl(a.ip, a.port, None, a.sni)
-                new = TtlDrop(ttl) if ttl else drop_without_ttl()
+                kind = type(a.drop) if a.drop.ttl else TtlDrop
+                new = kind(ttl) if ttl else drop_without_ttl()
                 if new == a.drop and ttl and ttl > TTL_STEP_DOWN:
-                    new = TtlDrop(ttl - TTL_STEP_DOWN)
+                    new = kind(ttl - TTL_STEP_DOWN)
                 say('DROP', f"{why} -> {new.option} (was {a.drop.option})", at=clock(), always=True)
             a.drop = new
         finally:
@@ -106,7 +109,8 @@ class Pipe:
 
 class Relay:
     def __init__(self, a, method, watch, client, number):
-        self.a, self.method, self.watch, self.client, self.number = a, method, watch, client, number
+        self.shared, self.a, self.method, self.watch, self.client, self.number = a, copy.copy(a), method, watch, client, number
+        self.held = b""
         self.server = None
         self.up = self.down = None
         self.rewriter = method.rewriter(a)
@@ -298,6 +302,12 @@ class Relay:
 
     def from_client(self, data):
         if self.second_hello_possible and "reply_ms" in self.record:
+            data, self.held = self.held + data, b""
+            hello = data[len(CHANGE_CIPHER_SPEC):] if data.startswith(CHANGE_CIPHER_SPEC) else data
+            waiting = CHANGE_CIPHER_SPEC.startswith(data) or not hello or part_of_handshake_record(hello)
+            if is_hello_retry(self.reply_start) and waiting:
+                self.held = data
+                return b""
             self.second_hello_possible = False
             if self.second_hello(data):
                 return b""
@@ -323,8 +333,8 @@ class Relay:
         return True
 
     def failed(self, e):
-        if isinstance(e, DecoyReached) and self.a.drop_measured:
-            self.watch.decoy_reached(self.a)
+        if isinstance(e, DecoyReached) and self.shared.drop_measured:
+            self.watch.decoy_reached(self.shared, self.a.drop)
         if isinstance(e, CannotFollow):
             self.record["result"] = f"not sent: {e}"
             self.out('CLOSE', f"{e}; closed, these bytes are not sent")

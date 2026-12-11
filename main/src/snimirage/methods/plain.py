@@ -17,8 +17,8 @@ def trailing_dot(name):
     return name + '.'
 
 METHODS = [
-    Plain("plain", "sends the ClientHello unchanged in one send"),
-    Plain("plain-white", "sends an unchanged ClientHello for WHITELISTED_DOMAIN, to see whether that name passes here", where="test", white=True),
-    Renamed("name-case", "writes the name in the SNI in mixed case (nAmE.cOm)", where="test", spell=mixed_case),
-    Renamed("name-dot", "adds a trailing dot to the name in the SNI (name.com.)", where="test", spell=trailing_dot),
+    Plain("plain", "sends the ClientHello unchanged"),
+    Plain("plain-white", "sends an unchanged ClientHello for WHITELISTED_DOMAIN, to check that it passes", where="test", white=True),
+    Renamed("name-case", "writes the SNI in mixed case (nAmE.cOm)", where="test", spell=mixed_case),
+    Renamed("name-dot", "adds a trailing dot to the SNI (name.com.)", where="test", spell=trailing_dot),
 ]

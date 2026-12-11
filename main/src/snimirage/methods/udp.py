@@ -100,11 +100,11 @@ class PadUntilReply(NoDecoy):
         return data + os.urandom(PADDED_BYTES - len(data))
 
 METHODS = [
-    DnsDecoy("udp-dns", "sends a DNS query (type A) for WHITELISTED_DOMAIN; use with --port 53", where="proxy"),
-    QuicDecoy("udp-quic", "sends a QUIC v1 Initial carrying a ClientHello for WHITELISTED_DOMAIN", where="proxy"),
-    StunDecoy("udp-stun", "sends a STUN Binding Request with a random transaction id", where="proxy"),
-    JunkDecoy("udp-junk", "sends as many random bytes as the client's first datagram has", where="proxy"),
+    DnsDecoy("udp-dns", "sends a DNS A query for WHITELISTED_DOMAIN. Use --port 53", where="proxy"),
+    QuicDecoy("udp-quic", "sends a QUIC v1 Initial for WHITELISTED_DOMAIN", where="proxy"),
+    StunDecoy("udp-stun", "sends a STUN Binding Request", where="proxy"),
+    JunkDecoy("udp-junk", "sends random bytes, as many as the first client datagram", where="proxy"),
     OwnBytesDecoy("udp-custom", "sends your --noise bytes", where="proxy"),
-    PadUntilReply("udp-pad", f"pads client datagrams with random bytes to {PADDED_BYTES} bytes until the server answers, so they leave as IP fragments; no decoy", where="proxy"),
-    NoDecoy("udp-plain", "relays the datagrams unchanged, no decoy", where="proxy"),
+    PadUntilReply("udp-pad", f"pads datagrams with random bytes to {PADDED_BYTES} bytes until the server answers, so they fragment. No decoy", where="proxy"),
+    NoDecoy("udp-plain", "relays datagrams unchanged, no decoy", where="proxy"),
 ]

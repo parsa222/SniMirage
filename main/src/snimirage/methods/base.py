@@ -57,6 +57,8 @@ class Method:
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
             self.prepare(s, ip, port, a)
+            if self.decoy:
+                a.drop.before_connect(s)
             s.connect((ip, port))
             return s
         except BaseException:

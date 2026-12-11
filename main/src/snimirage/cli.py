@@ -1,22 +1,22 @@
 import os, signal, sys
 from . import VERSION
-from .log import EXIT_BAD_USE, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, die, jlog, settings
+from .log import BOLD_CYAN, paint, EXIT_BAD_USE, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, MANUAL_WIDTH, die, jlog, settings, wrapped
 from .net import explain
 from .methods import GROUPS, NAME_WIDTH, in_group
+
+WHERE_WIDTH = 5
 from .args import DEFAULT, SHORT, help_text, parse, validate
 from .test import cmd_hops, cmd_test
 from .proxy import cmd_proxy
 
 def print_list():
-    print(f"Methods by group, with where each one works. WHITELISTED_DOMAIN is the --sni name (default {DEFAULT['sni']}).")
+    print(f"Methods by group. Runs in: test, proxy or both.\nWHITELISTED_DOMAIN is the --sni name (default {DEFAULT['sni']}).")
     for key, title in GROUPS:
         name, what = title.split(": ", 1)
-        print(f"\n{name.upper()}: {what}")
-        if any(m.test for m in in_group(key)):
-            print(f"  select the whole group in test with:  --only {key}")
+        print("\n" + "\n".join(paint(BOLD_CYAN, line) for line in wrapped(f"{name.upper()}{f' (--only {key})' if any(m.test for m in in_group(key)) else ''}: {what}", MANUAL_WIDTH, "  ")))
         for m in in_group(key):
-            where = "proxy+test" if m.proxy and m.test else "proxy only" if m.proxy else "test only"
-            print(f"  {m.name:<{NAME_WIDTH}} {where:<10} {m.text}")
+            where = "both" if m.proxy and m.test else "proxy" if m.proxy else "test"
+            print("\n".join(wrapped(f"  {m.name:<{NAME_WIDTH}} {where:<{WHERE_WIDTH}} {m.text}", MANUAL_WIDTH, " " * (NAME_WIDTH + WHERE_WIDTH + 4))))
 
 def on_term(signum, frame):
     raise KeyboardInterrupt
@@ -32,7 +32,8 @@ def run(argv):
     if not argv:
         print(SHORT)
         sys.exit(EXIT_BAD_USE)
-    if argv[0] in ("help", "h", "?") or "-h" in argv or "--help" in argv:
+    asks_help = any(word in ("-h", "--help") and not (k and argv[k - 1].startswith("--") and "=" not in argv[k - 1]) for k, word in enumerate(argv))
+    if argv[0] in ("help", "h", "?") or asks_help:
         print(help_text())
         return
     if argv[0] in ("version", "--version", "-V"):
@@ -42,7 +43,7 @@ def run(argv):
     if a.cmd == "list":
         print_list()
         return
-    settings.verbose, settings.iface, settings.ciphers, settings.jsonlog, settings.decoy, settings.real = not a.quiet, a.iface, a.ciphers, a.log, a.sni, getattr(a, "test", "") or ""
+    settings.verbose, settings.iface, settings.ciphers, settings.alpn, settings.jsonlog, settings.decoy, settings.real = not a.quiet, a.iface, a.ciphers, a.alpn, a.log, a.sni, getattr(a, "test", "") or ""
     validate(a)
     jlog({"type": "start", "command": a.cmd, "options": {k: v for k, v in vars(a).items() if k != "cmd"}, "uid": os.getuid(), "python": sys.version.split()[0], "kernel": os.uname().release})
     signal.signal(signal.SIGTERM, on_term)

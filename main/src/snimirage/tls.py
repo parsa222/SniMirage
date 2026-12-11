@@ -94,7 +94,7 @@ def hello_bytes(sni, verify=True):
 def make_hello(sni, verify=True, quic=False):
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
-    ctx.set_alpn_protocols(["h3" if quic else "http/1.1"])
+    ctx.set_alpn_protocols(["h3"] if quic else settings.alpn.split(","))
     if settings.ciphers and not quic:
         ctx.set_ciphers(settings.ciphers)
     if quic:

@@ -535,14 +535,14 @@ class HostWhite(Http):
 
 METHODS = [
     HostAbs("host-abs",
-        "puts the real name in the request line (GET http://name/path) and WHITELISTED_DOMAIN in the Host header"),
+        "puts the real name in the request line and WHITELISTED_DOMAIN in the Host header"),
     HostPort("host-port",
-        "adds the server port to the Host header (Host: name:PORT) unless it has one"),
+        "adds the port to the Host header (name:PORT)"),
     HostEol("host-eol",
-        "sends an empty line (CRLF) before every request head"),
-    HeadChange("host-case", "writes the name in the Host header in mixed case (NaMe.CoM)", change=MixedCaseName, shown="the Host value in mixed case"),
-    HeadChange("host-spell", f"spells the Host header name {HOST_SPELLING.decode()}", change=SpelledHeaderName, shown="the header name spelled hOsT"),
-    HeadChange("host-lf", "ends every line of the request head in LF instead of CRLF", change=LfLineEnds, shown="LF line ends in the head"),
+        "sends an empty line before every request"),
+    HeadChange("host-case", "writes the Host name in mixed case (NaMe.CoM)", change=MixedCaseName, shown="the Host value in mixed case"),
+    HeadChange("host-spell", f"spells the Host header {HOST_SPELLING.decode()}", change=SpelledHeaderName, shown="the header name spelled hOsT"),
+    HeadChange("host-lf", "ends the request head lines in LF, not CRLF", change=LfLineEnds, shown="LF line ends in the head"),
     HostWhite("host-white",
-        "sends GET / for WHITELISTED_DOMAIN first on each connection and drops its answer, then the client's requests", where="proxy"),
+        "sends GET / for WHITELISTED_DOMAIN first, drops its answer, then the client's requests", where="proxy"),
 ]

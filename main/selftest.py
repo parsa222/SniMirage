@@ -42,7 +42,22 @@ def cmd_selftest(a):
     assert server_hops('127.0.0.1', 9) is None, 'closed port must give no hop count'
     a.decoy_hex = '5349502f322e300d0a'
     shapes = {m.name: m.shape for m in METHODS.values() if isinstance(m, ShapeDecoy)}
-    assert len(shapes) == 10, 'every shape decoy is checked'
+    assert len(shapes) == 13, 'every shape decoy is checked'
+    assert b'\r\nUpgrade: websocket\r\n' in shapes['spoof-ws'].build(300, a) and shapes['spoof-ws'].build(300, a).startswith(b'GET / HTTP/1.1\r\nHost: hcaptcha.com\r\n'), 'WebSocket decoy'
+    assert shapes['noise-h2'].build(33, a) == b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + bytes.fromhex('000000040000000000') and b'\r\nUpgrade: connect-udp\r\n' in shapes['spoof-masque'].build(300, a) and shapes['spoof-masque'].build(300, a).endswith(b'\r\n\r\n'), 'HTTP/2 and MASQUE decoys'
+    assert h2_status(bytes([0x4e, 0x82, 0x64, 0x02])) == '302' and h2_status(bytes([0x88])) == '200' and h2_answer(h2_frame(1, 4, 1, bytes([0x88])) + h2_frame(0, 1, 1, b'hello')) == ('200', 5, True, '') and h2_answer(h2_frame(7, 0, 0, bytes(7) + b'\x0b')) == ('', 0, False, 'GOAWAY error 11'), 'HTTP/2 answer parser'
+    base = ['test', 'a.example', '--ip', '192.0.2.1']
+    quick, everything, tried = (methods_to_test(parse(base + more)) for more in ([], ['--all'], ['--only', 'noise-ssh']))
+    assert [m.name for m in quick] == [name for name in METHODS if name in QUICK] and len(everything) > len(quick) and [m.name for m in tried] == ['noise-ssh'], 'the quick list is the default, --all and --only widen it'
+    order = [m.name for m in methods_to_test(parse(['auto'] + base[1:]))]
+    assert order[-1] == 'plain' and set(order[:len(QUICK) - 2]) <= set(QUICK) and not set(order[len(QUICK) - 2:-1]) & set(QUICK), 'auto tries the quick list first, plain last'
+    band = parse(base + ['--drop', 'postttlbreak_method2', '--ttl', '9']).drop
+    assert band.ttl == 9 and band.band == 13 and band.option == '--drop PostTTLBreak_Method2 --ttl 9' and parse(base + ['--drop', 'PostTTLBreak_Method1']).drop.ramp, 'the two PostTTLBreak drops'
+    assert max(len(line) for line in help_text().split('\n')) <= 75 and max(len(line) for line in SHORT.split('\n')) <= 75, 'the manual and the short usage fit 75 columns'
+    head = b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'
+    assert http_complete(head + b'2\r\nok\r\n0\r\nX-Trailer: 1\r\n\r\n') and http_complete(head + b'0;x=1\r\n\r\n') and not http_complete(head + b'2\r\nok\r\n'), 'chunked end with trailers and extensions'
+    assert http_complete(b'HTTP/1.1 304 Not Modified\r\nContent-Length: 500\r\n\r\n') and not http_complete(b'HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort') and LowBandTtl(253).band == 255, 'answers with no body, a cut answer, the band limit'
+    assert h2_answer(h2_frame(7, 0, 0, bytes(8))) == ('', 0, False, '') and parse(base + ['--only', 'Spoof-ClientHello,HIDE-RECORD']).only == 'spoof-ClientHello,hide-record', 'graceful GOAWAY, method names in any case'
     assert STUN().build(20, a)[:8] == bytes.fromhex('000100002112a442') and STUN().data != STUN().data and len(STUN().build(300, a)) == 300, 'STUN decoy'
     for name, shape in shapes.items():
         for n in (1, 9, 23, 300, 1200):
@@ -142,7 +157,7 @@ def cmd_selftest(a):
     assert 'sing-box' not in help_text() + SHORT and 'point your client' not in SHORT and 'curl --resolve' in help_text(), 'help wording'
     assert all(m.name in AUTO_ORDER for m in METHODS.values() if m.proxy and m.test and m.name not in ('plain', 'hide-window')), 'a method is missing from AUTO_ORDER'
     assert http_complete(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi') and not http_complete(b'HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nhi') and http_complete(b'HTTP/1.1 204 x\r\n\r\n') and not http_complete(b'HTTP/1.1 200 x\r\n\r\n', True), 'HTTP answer end'
-    assert '--lport N' in help_text() and '(18443)' in help_text(), 'help text is written from the argument table'
+    assert '--lport N' in help_text() and 'Default: 18443' in help_text(), 'help text is written from the argument table'
     f = NameToRequestLine('white.example').feed
     o = f(b'POST /a?x=1 HTTP/1.1\r\nHost: real.example\r\nContent-Length: 5\r\n\r\nhel') + f(b'loGET /b HTTP/1.1\r\nhost: real.example\r\n\r') + f(b'\n')
     assert o == b'POST http://real.example/a?x=1 HTTP/1.1\r\nHost: white.example\r\nContent-Length: 5\r\n\r\nhelloGET http://real.example/b HTTP/1.1\r\nHost: white.example\r\n\r\n', o

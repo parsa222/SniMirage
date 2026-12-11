@@ -2,14 +2,13 @@ import socket, struct
 from ..log import clock, gap, packet, say
 from ..net import mksock
 from ..tls import HANDSHAKE_RECORD, RECORD_HEADER, cut_drawing, fake_sni_decoy, grow_hello, hello_end, hello_bytes, host_decoy, kind, record_end, seen_as, small_hello, sni_span, tls_record_split
-from ..drop import BYTES_RECEIVED, show_send, swap_send, tcp_info
+from ..drop import BYTES_RECEIVED, RESET_ON_CLOSE, show_send, swap_send, tcp_info
 from .base import Method
-from .shapes import APPDATA, DECOY_BYTES, HTTP_ANSWER, SIP, SOCKS, SSH, STUN, Junk, OtherHello, OwnBytes, Request
+from .shapes import APPDATA, DECOY_BYTES, H2_OPENING, HTTP_ANSWER, MASQUE_HEADERS, MASQUE_PATH, SIP, SOCKS, SSH, STUN, WEBSOCKET_HEADERS, Junk, OtherHello, OwnBytes, Request
 
 FIRST_CONNECTION_TIMEOUT = 4
 FIRST_ANSWER_BYTES = 4096
 BYTES_AFTER_NAME = 16
-RESET_ON_CLOSE = struct.pack('ii', 1, 0)
 
 class Spoof(Method):
     group = "spoof"
@@ -124,6 +123,7 @@ class NameDecoy(SwapDecoy):
 
 class PortDecoy(Spoof):
     whole = True
+    on_second_hello = "sent unchanged, the method acts on the first connection only"
 
     def prepare(self, s, ip, port, a):
         hello = hello_bytes(a.sni, False)
@@ -157,24 +157,27 @@ class PortDecoy(Spoof):
         return ", SO_REUSEADDR, bind to the port of the first connection"
 
 METHODS = [
-    ShapeDecoy("spoof-get", f"sends a decoy HTTP GET for WHITELISTED_DOMAIN over the first {DECOY_BYTES} bytes (--bytes)", shape=Request("GET", "/")),
-    ShapeDecoy("spoof-post", f"sends a decoy HTTP POST for WHITELISTED_DOMAIN over the first {DECOY_BYTES} bytes (--bytes)", shape=Request("POST", "/api")),
-    ShapeDecoy("spoof-tls", f"sends the first {DECOY_BYTES} bytes (--bytes) of a ClientHello for WHITELISTED_DOMAIN as a decoy", shape=OtherHello()),
+    ShapeDecoy("spoof-get", f"sends a decoy HTTP GET for WHITELISTED_DOMAIN, padded to {DECOY_BYTES} bytes (--bytes)", shape=Request("GET", "/")),
+    ShapeDecoy("spoof-post", f"sends a decoy HTTP POST for WHITELISTED_DOMAIN, padded to {DECOY_BYTES} bytes (--bytes)", shape=Request("POST", "/api")),
+    ShapeDecoy("spoof-ws", f"sends a decoy WebSocket upgrade (GET, Upgrade: websocket) for WHITELISTED_DOMAIN, padded to {DECOY_BYTES} bytes (--bytes)", shape=Request("GET", "/", WEBSOCKET_HEADERS)),
+    ShapeDecoy("spoof-masque", f"sends a decoy MASQUE request (GET, Upgrade: connect-udp) for WHITELISTED_DOMAIN, padded to {DECOY_BYTES} bytes (--bytes)", shape=Request("GET", MASQUE_PATH, MASQUE_HEADERS)),
+    ShapeDecoy("spoof-tls", f"sends a decoy ClientHello for WHITELISTED_DOMAIN, cut to {DECOY_BYTES} bytes (--bytes)", shape=OtherHello()),
     SniDecoy("spoof-sni",
-        "sends the client's ClientHello up to the end of the SNI, renamed to WHITELISTED_DOMAIN, as a decoy"),
+        "sends the ClientHello up to the SNI end, renamed to WHITELISTED_DOMAIN, as a decoy"),
     SniRecordDecoy("spoof-sni-record",
         f"sends the whole ClientHello renamed to WHITELISTED_DOMAIN as a decoy, the real one as two TLS records cut {BYTES_AFTER_NAME} bytes after the SNI"),
-    HelloDecoy("spoof-hello",
-        "sends a small whole ClientHello for WHITELISTED_DOMAIN as a decoy, the real one as two TLS records, the first as long as the decoy"),
+    HelloDecoy("spoof-ClientHello",
+        "sends a small ClientHello for WHITELISTED_DOMAIN as a decoy, the real one as two TLS records, the first as long as the decoy"),
     NameDecoy("spoof-name",
-        "sends a decoy for the SNI name bytes only, same length: WHITELISTED_DOMAIN, a random subdomain of it, or random letters"),
-    PortDecoy("spoof-port", "sends a ClientHello for WHITELISTED_DOMAIN on a first connection, resets it, then reconnects from the same local port"),
-    NoiseDecoy("noise-ssh", f"sends the decoy SSH line {SSH.data.decode().strip()}", shape=SSH),
-    NoiseDecoy("noise-sip", f"sends the decoy SIP response line {SIP.data.decode().strip()}", shape=SIP),
-    NoiseDecoy("noise-http", f"sends the decoy HTTP response {HTTP_ANSWER.data.decode().strip()} with no headers", shape=HTTP_ANSWER),
-    NoiseDecoy("noise-socks", f"sends the decoy SOCKS5 method reply {SOCKS.data.hex(' ')}", shape=SOCKS),
-    NoiseDecoy("noise-appdata", f"sends a decoy TLS application data record of {len(APPDATA.data)} bytes", shape=APPDATA),
-    StunDecoy("noise-stun", "sends a decoy STUN Binding Request with a new random transaction id"),
-    NoiseDecoy("noise-junk", f"sends {DECOY_BYTES} decoy random bytes (--bytes)", shape=Junk()),
-    OwnNoiseDecoy("noise-custom", "sends your --noise bytes as a decoy (--bytes cuts or zero-pads them)", shape=OwnBytes()),
+        "sends a same-length decoy for the SNI name only: WHITELISTED_DOMAIN, a random subdomain or random letters"),
+    PortDecoy("spoof-port", "sends a ClientHello for WHITELISTED_DOMAIN, resets, then reconnects from the same local port"),
+    NoiseDecoy("noise-ssh", f"sends the decoy line {SSH.data.decode().strip()}", shape=SSH),
+    NoiseDecoy("noise-sip", f"sends the decoy SIP line {SIP.data.decode().strip()}", shape=SIP),
+    NoiseDecoy("noise-http", f"sends the decoy {HTTP_ANSWER.data.decode().strip()} with no headers", shape=HTTP_ANSWER),
+    NoiseDecoy("noise-h2", "sends the decoy HTTP/2 preface PRI * HTTP/2.0 and an empty SETTINGS frame", shape=H2_OPENING),
+    NoiseDecoy("noise-socks", f"sends the decoy SOCKS5 reply {SOCKS.data.hex(' ')}", shape=SOCKS),
+    NoiseDecoy("noise-appdata", f"sends a decoy {len(APPDATA.data)}-byte TLS application data record", shape=APPDATA),
+    StunDecoy("noise-stun", "sends a decoy STUN Binding Request"),
+    NoiseDecoy("noise-junk", f"sends {DECOY_BYTES} random decoy bytes (--bytes)", shape=Junk()),
+    OwnNoiseDecoy("noise-custom", "sends your --noise bytes as a decoy (--bytes cuts or zero-pads)", shape=OwnBytes()),
 ]
