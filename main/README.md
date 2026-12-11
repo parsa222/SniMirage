@@ -156,9 +156,6 @@ cd src && python3 -m snimirage help   runs from source
 - A spoofed connection starts about one round trip later.
 - It does not help when the server address is blocked, and it is not encryption.
 
-## Disclaimer
-
-For research and for reaching services you are entitled to use. You are responsible for how you use it.
 
 ## Related projects and acknowledgements
 
