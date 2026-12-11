@@ -1,2 +1,10 @@
 .DS_Store
 __pycache__/
+*.pyc
+main/snimirage
+poc
+moe/prived_poc
+*.log
+.vscode/
+.idea/
+*.swp
