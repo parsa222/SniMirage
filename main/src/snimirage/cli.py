@@ -1,4 +1,5 @@
 import os, signal, sys
+from . import VERSION
 from .log import EXIT_BAD_USE, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, die, jlog, settings
 from .net import explain
 from .methods import GROUPS, NAME_WIDTH, in_group
@@ -33,6 +34,9 @@ def run(argv):
         sys.exit(EXIT_BAD_USE)
     if argv[0] in ("help", "h", "?") or "-h" in argv or "--help" in argv:
         print(help_text())
+        return
+    if argv[0] in ("version", "--version", "-V"):
+        print(f"snimirage {VERSION}")
         return
     a = parse(argv)
     if a.cmd == "list":

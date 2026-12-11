@@ -100,6 +100,7 @@ usage: ./snimirage test DOMAIN --ip IP                       tries the methods, 
        ./snimirage hops [DOMAIN] --ip IP
        ./snimirage list                                      the methods
        ./snimirage help                                      the full manual
+       ./snimirage version
 
 DOMAIN is the domain the firewall blocks, IP an IPv4 address of its server or CDN.
 If ./snimirage does not start: chmod +x snimirage, or run it as python3 snimirage"""
@@ -113,7 +114,7 @@ SYNOPSIS
        snimirage proxy --ip IP [--method METHOD] [OPTIONS]
        snimirage check DOMAIN --ip IP [--method METHOD] [OPTIONS]
        snimirage hops [DOMAIN] --ip IP
-       snimirage list | help
+       snimirage list | help | version
 
 DESCRIPTION
        A local proxy for Linux (Python 3, IPv4). It changes how the first bytes of a connection leave this
