@@ -70,9 +70,7 @@ kernel internals (splice and sendfile): https://kernel-internals.org/io/splice-s
 MSG_ZEROCOPY DOCS: https://docs.kernel.org/networking/msg_zerocopy.html
 
 
-### Disclaimer
 
-for research and learning purposes. You are solely responsible for how you use it
 
 ## Related Projects / acknowledgements
 
@@ -90,3 +88,6 @@ https://github.com/GFW-knocker/gfw_resist_tls_proxy
 
 https://github.com/ValdikSS/GoodbyeDPI
 
+## Disclaimer
+
+for research and learning purposes. You are solely responsible for how you use it
