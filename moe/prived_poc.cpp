@@ -934,6 +934,8 @@ static int runOnce(const Options &options, int client, int resultPipe) {
         usleep(watchMilliseconds * 1000);
     }
     bool decoyAccepted = false;
+    bool decoyDiscarded = false;
+    double duplicateAckTime = 0;
     bool resetSeen = false;
     if (wantsReset && !has(method, "rstlate") && !hasDecoyKind) {
         sendReset(injector, server, method, localAddress, flow, ourAck.sequence, ourAck.acknowledgement, decoyTtl, "after the TCP handshake");
@@ -968,7 +970,14 @@ static int runOnce(const Options &options, int client, int resultPipe) {
                 note = "   <- the server acknowledged the decoy";
             }
             if (!packet.fromClient && (packet.flags & 0x10) && overlapBytes && acked == overlapBytes) note = "   <- the server acknowledged only the 1 overlapping byte";
+            bool duplicateAck = !packet.fromClient && (packet.flags & 0x17) == 0x10 && packet.dataLength == 0 && packet.sequence == ourAck.acknowledgement && packet.acknowledgement == ourAck.sequence;
+            if (duplicateAck) {
+                decoyDiscarded = true;
+                duplicateAckTime = secondsSinceStart();
+                note = "   <- duplicate ACK: the server got the decoy and discarded it";
+            }
             printPacket(packet, flow, note);
+            if (duplicateAck && !wantsReset) break;
         }
         if (decoyAccepted) {
             std::cout << "        the server accepted the decoy\n";
@@ -976,7 +985,9 @@ static int runOnce(const Options &options, int client, int resultPipe) {
             return 1;
         }
         if (resetSeen) std::cout << "        a reset arrived after the decoy\n";
-        if (!resetSeen) std::cout << "        the server did not acknowledge the decoy\n";
+        if (decoyDiscarded) std::cout << "        confirmed by a duplicate ACK at " << duplicateAckTime << " s: the decoy reached the server and was discarded\n";
+        if (!resetSeen && !decoyDiscarded) std::cout << "        the server did not acknowledge the decoy\n";
+        if (!decoyDiscarded && hasAnyOf(decoyMethod, "badseq,oldseq,futseq")) std::cout << "        no duplicate ACK in " << watchMilliseconds << " ms: the decoy may have been dropped before the server\n";
     }
 
     std::cout << "\n";
