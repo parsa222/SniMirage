@@ -1,0 +1,4 @@
+[submodule "xray-core"]
+	path = xray-core
+	url = https://github.com/parsa222/Xray-core
+	branch = Decoy222
