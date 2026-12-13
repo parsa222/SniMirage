@@ -1,4 +1,4 @@
-import base64, binascii, ipaddress, json, os, re, shutil, signal, socket, subprocess, sys
+import base64, binascii, ipaddress, json, os, re, shutil, signal, socket, ssl, subprocess, sys, time
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 from .args import DEFAULT
 from .log import BOLD_CYAN, BOLD_GREEN, BOLD_RED, DIM, EXIT_BAD_USE, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, die, paint
@@ -6,12 +6,16 @@ from .proxy import LISTEN_ADDRESS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAVED = os.path.join(os.path.expanduser("~"), ".easy-mirage-link")
-MAIN_METHODS = ("spoof-ClientHello", "spoof-get", "hide-record", "hide-split", "hide-urgent")
+DECOYS = ("chatgpt.com", "chat.openai.com", "hcaptcha.com")
+SPARE_IPS = ("104.18.32.47", "172.64.155.209")
+SPOOF_METHODS = ("spoof-ClientHello", "spoof-get")
+HIDE_METHODS = ("hide-record", "hide-split", "hide-urgent")
+HOLD_SECONDS = 3
+HOLD_TIMEOUT = 6
 HOST_HEADER_TRANSPORTS = ("ws", "httpupgrade", "xhttp", "splithttp", "h2", "http")
 TLS_KINDS = ("tls", "reality")
 LISTENING, CONNECTION, PROBLEM = "LISTEN", "CONN", "ERROR"
 MARK = "(mirage)"
-NAME_WIDTH = 18
 PASTE_HINT = "copy the whole link from your app (vless://, trojan:// or vmess://)"
 USE_IP = "put the server or CDN IP in the link and keep the sni"
 NO_TLS = ("this link has no TLS, so there is nothing to hide", "use a TLS or REALITY link")
@@ -118,18 +122,21 @@ class Easy:
         print(f"\n{link.name} ({link.ip}:{link.port})\n", flush=True)
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGHUP, self.stop)
-        options = ["--ip", link.ip, "--quiet"] + (["--port", str(link.port)] if link.port != DEFAULT["port"] else [])
-        for method in MAIN_METHODS:
-            print(f"trying {method:<{NAME_WIDTH}} ", end="", flush=True)
-            started, errors = self.attempt(["auto", link.name, "--only", method] + options, link)
-            if started:
-                print("\n" + "".join(errors) + paint(BOLD_RED, "The tunnel stopped."))
-                sys.exit(EXIT_FAILED)
-            print(paint(BOLD_RED, "no"))
-            if errors:
-                print("".join(errors), end="")
-                sys.exit(EXIT_FAILED)
-        every = f"./snimirage auto {link.name} --ip {link.ip}" + (f" --port {link.port}" if link.port != DEFAULT["port"] else "")
+        port = ["--port", str(link.port)] if link.port != DEFAULT["port"] else []
+        for ip in dict.fromkeys((link.ip,) + SPARE_IPS):
+            plans = [(method, decoy) for decoy in DECOYS for method in SPOOF_METHODS] + [(method, "") for method in HIDE_METHODS]
+            for method, decoy in plans:
+                shown = " ".join(x for x in (method, decoy, f"via {ip}" if ip != link.ip else "") if x)
+                print(f"trying {shown} ", end="", flush=True)
+                words = ["auto", link.name, "--only", method, "--ip", ip, "--sni", decoy or DECOYS[0], "--quiet"] + port
+                started, errors = self.attempt(words, link)
+                if started:
+                    print("\n" + "".join(errors) + paint(BOLD_RED, "The tunnel stopped."))
+                    sys.exit(EXIT_FAILED)
+                if errors:
+                    print(paint(BOLD_RED, "no") + paint(DIM, f"  ({errors[0].split(': ', 1)[-1].split(' (')[0].strip()})"))
+                    break
+        every = f"./snimirage auto {link.name} --ip {link.ip}" + (f" --port {link.port}" if port else "")
         print(f"\n{paint(BOLD_RED, 'Nothing worked here.')} To try every method:\n  {every}")
         sys.exit(EXIT_FAILED)
 
@@ -167,16 +174,44 @@ class Easy:
                     count += 1
                     print(paint(DIM, f"\rconnections: {count}"), end="", flush=True)
                 elif not started and line.startswith(LISTENING):
+                    if not self.holds(link.name):
+                        self.proc.terminate()
+                        self.proc.wait()
+                        print(paint(BOLD_RED, "drops"))
+                        return False, []
                     started = True
                     print(paint(BOLD_GREEN, "works"))
                     self.ready(link.local(self.port))
             self.proc.wait()
+            if not started and not errors:
+                print(paint(BOLD_RED, "no"))
         except KeyboardInterrupt:
             self.proc.terminate()
             self.proc.wait()
             print()
             sys.exit(EXIT_OK if started else EXIT_INTERRUPTED)
         return started, errors
+
+    def holds(self, name):
+        context = ssl.create_default_context()
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+        context.set_alpn_protocols(["http/1.1"])
+        request = f"GET / HTTP/1.1\r\nHost: {name}\r\nUser-Agent: curl/8.5\r\n\r\n".encode()
+        try:
+            with socket.create_connection((LISTEN_ADDRESS, self.port), HOLD_TIMEOUT) as plain, context.wrap_socket(plain, server_hostname=name) as s:
+                try:
+                    s.sendall(request)
+                    if not s.recv(4096):
+                        return True
+                except TimeoutError:
+                    return False
+                except OSError:
+                    return True
+                time.sleep(HOLD_SECONDS)
+                s.sendall(request)
+                return bool(s.recv(4096))
+        except OSError:
+            return False
 
     def ready(self, link):
         print(f"\n{paint(BOLD_GREEN, 'READY.')} Add this link to your app and connect:\n\n{paint('1', link)}\n")
