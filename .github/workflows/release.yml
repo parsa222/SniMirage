@@ -37,4 +37,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
-        run: gh release create "v$VERSION" main/snimirage --title "snimirage $VERSION" --generate-notes
+        run: gh release create "v$VERSION" main/snimirage main/easy-mirage --title "snimirage $VERSION" --generate-notes

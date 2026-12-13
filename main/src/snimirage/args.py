@@ -115,7 +115,8 @@ BOLD = "1"
 
 SHORT = f"""snimirage - gets a TLS connection past name (SNI) censorship, without root
 
-usage: ./snimirage test DOMAIN --ip IP                   tries the methods
+usage: ./snimirage easy                                  asks for your link
+       ./snimirage test DOMAIN --ip IP                   tries the methods
        ./snimirage auto DOMAIN --ip IP                   tests, then proxy
        ./snimirage proxy --ip IP --method METHOD         starts the proxy
        ./snimirage check DOMAIN --ip IP --method METHOD  one method, once
@@ -133,6 +134,7 @@ MAN_HEAD = f"""NAME
        snimirage - gets TLS past name (SNI) censorship, without root
 
 SYNOPSIS
+       snimirage easy [LINK]
        snimirage test DOMAIN --ip IP [OPTIONS]
        snimirage auto DOMAIN --ip IP [OPTIONS]
        snimirage proxy --ip IP [--method METHOD] [OPTIONS]
@@ -146,6 +148,7 @@ DESCRIPTION
        DOMAIN is the real domain, not on the whitelist. IP is an IPv4 address of its server or CDN.
 
 COMMANDS
+       easy [LINK]      asks for a vless, trojan or vmess link, tries the main methods, starts the proxy with the first that passes and prints the link to import. The file easy-mirage does the same
        test DOMAIN      tries the methods against the real server and shows which ones pass
        auto DOMAIN      tests, stops at the first method that passes, starts the proxy with it
        proxy            listens on 127.0.0.1 and applies one method (--method) to every connection
@@ -405,8 +408,8 @@ def check_name(name, what):
         die(f"{what} ({name!r}) does not look like a host name", f"give a name such as example.com: letters, digits and hyphens in parts of 1 to {LONGEST_LABEL} characters, no address, no URL, no spaces, no dot at the end")
 
 def validate(a):
-    if not hasattr(os, "sendfile") or not sys.platform.startswith("linux"):
-        die("this tool needs Linux (sendfile zero-copy, IP_TTL, TCP_MAXSEG)", f"this system is {sys.platform}")
+    if not hasattr(os, "sendfile") or not sys.platform.startswith(("linux", "android")):
+        die("this tool needs Linux or Android (sendfile zero-copy, IP_TTL, TCP_MAXSEG)", f"this system is {sys.platform}")
     try:
         ip = ipaddress.ip_address(a.ip)
     except ValueError:

@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 main/snimirage
+main/easy-mirage
 poc
 moe/prived_poc
 *.log

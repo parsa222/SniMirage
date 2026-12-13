@@ -8,6 +8,7 @@ WHERE_WIDTH = 5
 from .args import DEFAULT, SHORT, help_text, parse, validate
 from .test import cmd_hops, cmd_test
 from .proxy import cmd_proxy
+from .easy import Easy
 
 def print_list():
     print(f"Methods by group. Runs in: test, proxy or both.\nWHITELISTED_DOMAIN is the --sni name (default {DEFAULT['sni']}).")
@@ -39,6 +40,8 @@ def run(argv):
     if argv[0] in ("version", "--version", "-V"):
         print(f"snimirage {VERSION}")
         return
+    if argv[0] == "easy":
+        return Easy(argv[1:]).run()
     a = parse(argv)
     if a.cmd == "list":
         print_list()

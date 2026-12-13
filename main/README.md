@@ -7,3 +7,11 @@ chmod +x snimirage
 
 ./snimirage help
 
+
+### easy mode
+
+```
+pkg install python wget
+wget https://github.com/parsa222/SniMirage/releases/latest/download/easy-mirage
+python3 easy-mirage
+```

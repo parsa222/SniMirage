@@ -297,6 +297,20 @@ def cmd_selftest(a):
             assert lost.returncode == 1 and not lost.stderr, 'output that cannot be written must end quietly with status 1: %s' % ' '.join(words)
         unwritable = subprocess.run([sys.executable, built, 'proxy', '--ip', '127.0.0.1', '--port', '9', '--log', '/dev/full'], capture_output=True, text=True)
         assert unwritable.returncode == 2 and 'cannot write the JSON log' in unwritable.stderr and 'Traceback' not in unwritable.stderr, 'a log that cannot be written must be an ERROR line'
+    import base64, json
+    easy = importlib.import_module('snimirage.easy')
+    link = easy.read_link('vless://u@192.0.2.7:8443?security=tls&type=ws&sni=&host=a.example&path=%2Fw#my%20cfg')
+    assert (link.ip, link.port, link.name) == ('192.0.2.7', 8443, 'a.example') and link.local(18443) == 'vless://u@127.0.0.1:18443?security=tls&type=ws&sni=a.example&host=a.example&path=%2Fw#my%20cfg%20%28mirage%29', 'easy vless link: ' + link.local(18443)
+    link = easy.read_link('trojan://p%40ss@192.0.2.7:443?sni=b.example')
+    assert link.name == 'b.example' and link.local(18443) == 'trojan://p%40ss@127.0.0.1:18443?sni=b.example#config%20%28mirage%29', 'easy trojan link: ' + link.local(18443)
+    link = easy.read_link('vless://u@192.0.2.7:443?security=reality&sni=c.example&pbk=K&sid=ab&type=tcp')
+    assert 'host=' not in link.local(18443) and 'pbk=K&sid=ab&type=tcp#' in link.local(18443), 'easy reality link: ' + link.local(18443)
+    vmess = {'ps': 'home', 'add': '192.0.2.7', 'port': '443', 'id': 'u', 'net': 'ws', 'tls': 'tls', 'sni': 'd.example', 'host': ''}
+    out = json.loads(base64.b64decode(easy.read_link('vmess://' + base64.b64encode(json.dumps(vmess).encode()).decode()).local(18443)[len('vmess://'):]))
+    assert (out['add'], out['port'], out['sni'], out['host'], out['id']) == ('127.0.0.1', '18443', 'd.example', 'd.example', 'u'), 'easy vmess link'
+    for bad in ('ss://x@192.0.2.7:443', 'vless://u@192.0.2.7:443?security=none', 'vless://u@192.0.2.7:443?security=tls', 'vless://u@[2001:db8::1]:443?security=tls&sni=e.example', 'vmess://!!'):
+        refused = subprocess.run([sys.executable, '-m', 'snimirage', 'easy', bad], capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=source))
+        assert refused.returncode == 2 and refused.stderr.startswith('ERROR') and 'Traceback' not in refused.stderr, 'easy must refuse ' + bad
     print('selftest ok: SNI parser, cut points, TLS record split, decoy builders, AES / GCM / QUIC Initial vectors, input checks, argument parser, error wording, elapsed-time and packet-line helpers, request-line rewriter, 10 methods over loopback, %s' % proxied)
 
 def on_term(signum, frame):
