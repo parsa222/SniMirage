@@ -1,21 +1,27 @@
 import base64, binascii, ipaddress, json, os, re, shutil, signal, socket, ssl, subprocess, sys, time
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 from .args import DEFAULT
-from .log import BOLD_CYAN, BOLD_GREEN, BOLD_RED, DIM, EXIT_BAD_USE, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, die, paint
+from .log import DIM, EXIT_BAD_USE, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, GREEN, die, jlog, paint, settings
 from .proxy import LISTEN_ADDRESS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAVED = os.path.join(os.path.expanduser("~"), ".easy-mirage-link")
-DECOYS = ("chatgpt.com", "chat.openai.com", "hcaptcha.com")
-SPARE_IPS = ("104.18.32.47", "172.64.155.209")
+DECOY = "chatgpt.com"
 SPOOF_METHODS = ("spoof-ClientHello", "spoof-get")
 HIDE_METHODS = ("hide-record", "hide-split", "hide-urgent")
 HOLD_SECONDS = 3
 HOLD_TIMEOUT = 6
+SPEED_HOST = "speed.cloudflare.com"
+SPEED_BYTES = 1000000
+SPEED_TIMEOUT = 10
+SPEED_CHUNK = 65536
 HOST_HEADER_TRANSPORTS = ("ws", "httpupgrade", "xhttp", "splithttp", "h2", "http")
 TLS_KINDS = ("tls", "reality")
 LISTENING, CONNECTION, PROBLEM = "LISTEN", "CONN", "ERROR"
 MARK = "(mirage)"
+LOG = "snimirage-log"
+RED = "31"
+NAME_SHAPE = r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?"
 PASTE_HINT = "copy the whole link from your app (vless://, trojan:// or vmess://)"
 USE_IP = "put the server or CDN IP in the link and keep the sni"
 NO_TLS = ("this link has no TLS, so there is nothing to hide", "use a TLS or REALITY link")
@@ -30,6 +36,9 @@ def is_ip(text):
         return True
     except ValueError:
         return False
+
+def is_name(text):
+    return bool(re.fullmatch(NAME_SHAPE, text)) and "." in text and not is_ip(text)
 
 class Link:
     address, port, name, ip = "", 443, "", ""
@@ -110,6 +119,7 @@ class Easy:
         self.words = words
         self.port = DEFAULT["lport"]
         self.proc = None
+        self.log = None
 
     def run(self):
         words = self.words
@@ -119,26 +129,51 @@ class Easy:
         link = read_link(words[0]) if words else self.ask()
         with open(os.open(SAVED, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             f.write(link.text)
-        print(f"\n{link.name} ({link.ip}:{link.port})\n", flush=True)
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGHUP, self.stop)
         port = ["--port", str(link.port)] if link.port != DEFAULT["port"] else []
-        for ip in dict.fromkeys((link.ip,) + SPARE_IPS):
-            plans = [(method, decoy) for decoy in DECOYS for method in SPOOF_METHODS] + [(method, "") for method in HIDE_METHODS]
-            for method, decoy in plans:
-                shown = " ".join(x for x in (method, decoy, f"via {ip}" if ip != link.ip else "") if x)
-                print(f"trying {shown} ", end="", flush=True)
-                words = ["auto", link.name, "--only", method, "--ip", ip, "--sni", decoy or DECOYS[0], "--quiet"] + port
-                started, errors = self.attempt(words, link)
+        while True:
+            print(f"\n{link.name} ({link.ip}:{link.port})")
+            ip, decoy = link.ip, self.white()
+            if self.log is None:
+                self.log = self.debug()
+                settings.jsonlog = self.log
+                jlog({"type": "easy", "python": sys.version.split()[0], "platform": sys.platform, "link": link.text.split("://")[0], "name": link.name, "server": f"{link.ip}:{link.port}"})
+            print()
+            for method in SPOOF_METHODS + HIDE_METHODS:
+                print(f"trying {method}")
+                jlog({"type": "easy", "trying": method, "sni": decoy})
+                started, errors = self.attempt(["auto", link.name, "--only", method, "--ip", ip, "--sni", decoy, "--quiet"] + (["--log", self.log] if self.log else []) + port, link)
                 if started:
-                    print("\n" + "".join(errors) + paint(BOLD_RED, "The tunnel stopped."))
+                    print("\n" + "".join(errors) + paint(RED, "the tunnel stopped."))
                     sys.exit(EXIT_FAILED)
                 if errors:
-                    print(paint(BOLD_RED, "no") + paint(DIM, f"  ({errors[0].split(': ', 1)[-1].split(' (')[0].strip()})"))
+                    print(paint(RED, "not ok") + paint(DIM, f"  ({errors[0].split(': ', 1)[-1].split(' (')[0].strip()})"))
                     break
-        every = f"./snimirage auto {link.name} --ip {link.ip}" + (f" --port {link.port}" if port else "")
-        print(f"\n{paint(BOLD_RED, 'Nothing worked here.')} To try every method:\n  {every}")
-        sys.exit(EXIT_FAILED)
+            every = f"./snimirage auto {link.name} --ip {ip} --sni {decoy}" + (f" --port {link.port}" if port else "")
+            print(f"\nnothing worked with {ip} and {decoy}. try another sni, or every method yourself:\n  {every}")
+
+    def white(self):
+        while True:
+            try:
+                text = input(f"enter a white sni ({DECOY}): ").strip() or DECOY
+            except EOFError:
+                die("no sni given", "run it again and type a whitelisted sni")
+            if is_name(text):
+                return text
+            print("that's a domain like chatgpt.com, not an ip. try again")
+
+    def debug(self):
+        while True:
+            try:
+                text = input("debug logging? no = 0, yes = 1 (default = 0): ").strip() or "0"
+            except EOFError:
+                text = "0"
+            if text in ("0", "1"):
+                if text == "1":
+                    print(f"logging to {os.path.abspath(LOG)}")
+                return os.path.abspath(LOG) if text == "1" else ""
+            print("0 or 1")
 
     def ask(self):
         last = ""
@@ -146,9 +181,8 @@ class Easy:
             with open(SAVED) as f:
                 last = f.read().strip()
         while True:
-            print(paint(BOLD_CYAN, "Paste your config link and press Enter.") + ("\nOr just press Enter to reuse the last one." if last else ""))
             try:
-                text = input("> ").strip() or last
+                text = input("paste cloudflare fronted config here (vless://): ").strip() or last
             except EOFError:
                 die("no link given", "run it again and paste your link")
             if text:
@@ -156,7 +190,7 @@ class Easy:
                     return read_link(text)
                 except SystemExit:
                     pass
-            print("\nTry again.\n")
+            print("\nthat didn't work, try again\n")
 
     def stop(self, signum, frame):
         raise KeyboardInterrupt
@@ -164,7 +198,8 @@ class Easy:
     def attempt(self, words, link):
         env = dict(os.environ, PYTHONPATH=ROOT, PYTHONUNBUFFERED="1")
         self.proc = subprocess.Popen([sys.executable, "-m", "snimirage"] + words, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
-        started, count, problem, errors = False, 0, False, []
+        started, count, problem, errors, self.own = False, 0, False, [], 0
+        self.step("testing it against the server")
         try:
             for line in self.proc.stdout:
                 problem = line.startswith(PROBLEM) or problem and line.startswith(" ")
@@ -172,19 +207,23 @@ class Easy:
                     errors.append(line)
                 elif started and line.startswith(CONNECTION):
                     count += 1
-                    print(paint(DIM, f"\rconnections: {count}"), end="", flush=True)
+                    if count > self.own:
+                        print(paint(DIM, f"\rconnections: {count - self.own}"), end="", flush=True)
                 elif not started and line.startswith(LISTENING):
-                    if not self.holds(link.name):
+                    self.done("got through")
+                    if not (self.holds(link.name) and self.speed()):
                         self.proc.terminate()
                         self.proc.wait()
-                        print(paint(BOLD_RED, "drops"))
+                        print(paint(RED, "not ok"))
                         return False, []
                     started = True
-                    print(paint(BOLD_GREEN, "works"))
+                    print(paint(GREEN, "ok"))
                     self.ready(link.local(self.port))
             self.proc.wait()
-            if not started and not errors:
-                print(paint(BOLD_RED, "no"))
+            if not started:
+                self.done("failed" if errors else "didn't get through")
+                if not errors:
+                    print(paint(RED, "not ok"))
         except KeyboardInterrupt:
             self.proc.terminate()
             self.proc.wait()
@@ -192,39 +231,98 @@ class Easy:
             sys.exit(EXIT_OK if started else EXIT_INTERRUPTED)
         return started, errors
 
-    def holds(self, name):
+    def step(self, text):
+        self.at = text
+        print(f"  {text} ... ", end="", flush=True)
+
+    def done(self, result, color=""):
+        print(paint(color, result) if color else result)
+        jlog({"type": "easy", "step": self.at, "result": result})
+
+    def bad(self, reason):
+        self.done(reason, RED)
+        return False
+
+    def context(self):
         context = ssl.create_default_context()
         context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
         context.set_alpn_protocols(["http/1.1"])
+        return context
+
+    def speed(self):
+        head = f"Host: {SPEED_HOST}\r\nUser-Agent: curl/8.5\r\nConnection: close\r\n"
+        upload = f"POST /__up HTTP/1.1\r\n{head}Content-Type: application/octet-stream\r\nContent-Length: {SPEED_BYTES}\r\n\r\n".encode() + bytes(SPEED_BYTES)
+        for label, request in (("downloading", f"GET /__down?bytes={SPEED_BYTES} HTTP/1.1\r\n{head}\r\n".encode()), ("uploading", upload)):
+            self.step(f"{label} 1 MB")
+            answer, start = b"", time.monotonic()
+            try:
+                with socket.create_connection((LISTEN_ADDRESS, self.port), SPEED_TIMEOUT) as plain:
+                    self.own += 1
+                    with self.context().wrap_socket(plain, server_hostname=SPEED_HOST) as s:
+                        for at in range(0, len(request), SPEED_CHUNK):
+                            s.sendall(request[at:at + SPEED_CHUNK])
+                            if time.monotonic() - start > SPEED_TIMEOUT:
+                                raise TimeoutError
+                        while chunk := s.recv(SPEED_CHUNK):
+                            answer += chunk
+                            if time.monotonic() - start > SPEED_TIMEOUT:
+                                raise TimeoutError
+            except ConnectionResetError:
+                return self.bad("got a reset")
+            except TimeoutError:
+                return self.bad(f"stuck, gave up after {SPEED_TIMEOUT} s")
+            except OSError:
+                pass
+            seconds = time.monotonic() - start
+            if not (answer.startswith(b"HTTP/1.1 200") and len(answer) + len(request) > SPEED_BYTES):
+                self.done("can't measure on this ip, skipping")
+                return True
+            self.done(f"{seconds:.1f} s = {SPEED_BYTES / 1e6 / seconds:.2f} MB/s")
+        return True
+
+    def holds(self, name):
+        self.step(f"holding one connection for {HOLD_SECONDS} s")
         request = f"GET / HTTP/1.1\r\nHost: {name}\r\nUser-Agent: curl/8.5\r\n\r\n".encode()
         try:
-            with socket.create_connection((LISTEN_ADDRESS, self.port), HOLD_TIMEOUT) as plain, context.wrap_socket(plain, server_hostname=name) as s:
+            with socket.create_connection((LISTEN_ADDRESS, self.port), HOLD_TIMEOUT) as plain, self.context().wrap_socket(plain, server_hostname=name) as s:
+                self.own += 1
                 try:
                     s.sendall(request)
-                    if not s.recv(4096):
-                        return True
-                except TimeoutError:
-                    return False
+                    first = s.recv(4096)
+                except (TimeoutError, ConnectionResetError):
+                    raise
                 except OSError:
-                    return True
-                time.sleep(HOLD_SECONDS)
-                s.sendall(request)
-                return bool(s.recv(4096))
+                    first = b""
+                if first:
+                    time.sleep(HOLD_SECONDS)
+                    s.sendall(request)
+                    if not s.recv(4096):
+                        return self.bad("it got closed")
+        except ConnectionResetError:
+            return self.bad("got a reset")
+        except TimeoutError:
+            return self.bad("no answer")
         except OSError:
-            return False
+            return self.bad("dropped")
+        self.done("still up")
+        return True
 
     def ready(self, link):
-        print(f"\n{paint(BOLD_GREEN, 'READY.')} Add this link to your app and connect:\n\n{paint('1', link)}\n")
+        print(f"use this:\n{link}")
         if shutil.which("termux-clipboard-set"):
             try:
                 if subprocess.run(["termux-clipboard-set"], input=link.encode(), timeout=5).returncode == 0:
-                    print("Copied to your clipboard.")
+                    print("copied to your clipboard")
             except (OSError, subprocess.SubprocessError):
                 pass
-        print("Keep this open. Ctrl+C to stop.")
+        print(f"listening on {LISTEN_ADDRESS}:{self.port}")
         if sys.platform == "android" or "com.termux" in os.environ.get("PREFIX", ""):
-            print(paint(BOLD_CYAN, "Android:") + " exclude Termux from your VPN app, or it won't connect.")
-        print(flush=True)
+            print("android: take termux out of your vpn app or it won't connect")
+        print("ctrl+c to stop\n", flush=True)
 
 def main():
-    Easy(sys.argv[1:]).run()
+    try:
+        Easy(sys.argv[1:]).run()
+    except KeyboardInterrupt:
+        print()
+        sys.exit(EXIT_INTERRUPTED)
